@@ -1,0 +1,2124 @@
+// ------------------------------------------------------------------ the window (included by setup.cpp)
+// A launcher laid out like Kira Launcher (realBritakee, GPL-3.0; the layout only, no code): hosts down the left,
+// pages along the top, the start panel over a big picture, a log bar along the bottom. The picture is one the
+// player picks on their own PC (Settings); without one it is Chiev VI's own sunset. Nothing is shipped.
+enum : int {
+    IDC_GAME = 100, IDC_BROWSE, IDC_STATUS, IDC_LARP, IDC_LARPEXE, IDC_LARPDIR, IDC_LARPSTATUS,
+    IDC_INSTALL, IDC_UNINSTALL, IDC_CHECK, IDC_LOG, IDC_CLOSE, IDC_LINK, IDC_UPDATE, IDC_MODMEE,
+    IDC_NAV = 200,      // + page
+    IDC_HOSTBTN = 210,  // + host
+    IDC_PLAY = 220, IDC_STOP, IDC_GOSETTINGS, IDC_PROFILE, IDC_CONSOLE, IDC_UPSCALE, IDC_RES, IDC_LOGBAR,
+    IDC_MODLIST = 240, IDC_MREFRESH, IDC_MALLON, IDC_MOPEN,
+    IDC_PNAME = 260, IDC_PNEW, IDC_PDELETE, IDC_HOSTEXE, IDC_HOSTPICK, IDC_DISPLAY, IDC_BUDGET, IDC_BUDGETNOTE, IDC_EXPER, IDC_EXTRA,
+    IDC_BGPATH, IDC_BGPICK, IDC_BGCLEAR, IDC_GAMENOTE, IDC_HOSTLABEL,
+    IDC_SAVELIST = 290, IDC_BACKUP, IDC_SOPEN, IDC_BACKUPS, IDC_RESTORE, IDC_SAVEMSG,
+    IDC_PLAYLOG = 300,
+    IDC_DOWNLOAD = 330, IDC_HAVEIT,
+    IDC_SEL = 320,  // + picker (profile, console, upscaler, resolution)
+};
+#include "store.inc"
+enum Page { kPlay, kMods, kStore, kSettings, kSaves, kInstall, kLog, kPages };
+const wchar_t* const kPageTitle[kPages] = {L"PLAY", L"MY MODS", L"STORE", L"SETTINGS", L"SAVES", L"INSTALL", L"LOG"};
+constexpr int kNavCount = 6;
+constexpr int kHostCount = static_cast<int>(std::size(kHosts));
+constexpr UINT WM_APP_SEARCH = WM_APP + 1;
+constexpr UINT WM_APP_RELEASE = WM_APP + 2;  // lParam: Release* (the check's answer)
+constexpr UINT WM_APP_FETCHED = WM_APP + 3;  // lParam: Fetch* (the download's result)
+constexpr UINT WM_APP_EXITED = WM_APP + 4;   // wParam: the host's exit code
+constexpr UINT WM_APP_HOSTREL = WM_APP + 5;  // lParam: HostRelease* (the host's latest release)
+constexpr UINT WM_APP_HOSTDONE = WM_APP + 6; // lParam: HostDone* (the download's result)
+constexpr UINT WM_APP_PREVIEW = WM_APP + 7;  // wParam: store item whose preview is in the cache
+constexpr UINT WM_APP_MODREL = WM_APP + 8;   // lParam: HostRelease* (a store mod's latest release)
+constexpr UINT WM_APP_MODDONE = WM_APP + 9;  // lParam: ModDone*
+struct ModDone {
+    std::vector<std::wstring> placed;
+    std::wstring error, open;
+};
+struct StoreJob {
+    int item = -1;  // the store item being installed, -1: none
+    HostRelease rel;
+    std::wstring exe;
+    std::atomic<std::size_t> got{0};
+} g_job;
+constexpr UINT_PTR kDlTimer = 1;
+struct HostDone {
+    std::wstring exe, error;
+};
+struct Download {
+    bool active = false;
+    int host = 0;
+    HostRelease rel;
+    std::atomic<std::size_t> got{0};
+} g_dl;
+
+constexpr int kW = 1120, kH = 660, kSideW = 200, kTopH = 48, kBarH = 40;
+constexpr COLORREF kBlack = RGB(0x08, 0x07, 0x0E), kBg = RGB(0x12, 0x0E, 0x1C), kPanel = RGB(0x1E, 0x14, 0x2E), kField = RGB(0x24, 0x1B, 0x36),
+                   kLine = RGB(0x3A, 0x2E, 0x55), kText = RGB(0xEE, 0xEC, 0xF8), kDim = RGB(0x9A, 0x94, 0xB0), kPink = RGB(0xFF, 0x2D, 0x95),
+                   kOrange = RGB(0xFF, 0x9F, 0x43), kCoral = RGB(0xFF, 0x5E, 0x6E), kCyan = RGB(0x2D, 0xE2, 0xD6), kGreen = RGB(0x3D, 0xDC, 0x84);
+constexpr COLORREF kHostColor[] = {kPink, kOrange, kCyan, RGB(0x1E, 0x96, 0xFF), RGB(0x9B, 0x5C, 0xFF), kGreen};
+constexpr wchar_t kWhatsNew[] = L"Spawned cars no longer crash the game when you get in. Lights and siren, open interiors.";
+
+struct Fetch {
+    Release rel;
+    std::string bytes;
+    std::wstring error;
+    bool ok = false;
+};
+
+struct Ui {
+    HWND wnd = nullptr, game = nullptr, status = nullptr, larp = nullptr, larpStatus = nullptr, log = nullptr;
+    HWND profile = nullptr, console = nullptr, upscale = nullptr, res = nullptr, modList = nullptr, pname = nullptr, hostExe = nullptr,
+         display = nullptr, budget = nullptr, budgetNote = nullptr, exper = nullptr, extra = nullptr, bgPath = nullptr, gameNote = nullptr,
+         hostLabel = nullptr, saveList = nullptr, backups = nullptr, saveMsg = nullptr, playLog = nullptr;
+    HFONT font = nullptr, bold = nullptr, big = nullptr, title = nullptr, nav = nullptr, tiny = nullptr, huge = nullptr;
+    HBRUSH bgBrush = nullptr, fieldBrush = nullptr;
+    int dpi = 96;
+    bool gameOk = false, larpOk = false;
+    bool updated = false;  // started by the update of an older installer
+    bool filling = false;  // controls being filled from the profile: their change messages are not the player's
+    bool budgetOver = false, saveOk = true;
+    Installer ins;
+    int page = kPlay, host = 0;
+    std::vector<HWND> pages[kPages];
+    Profile cur;
+    std::vector<Mod> mods;
+    Launched run;
+    std::wstring lastLine, status_;
+    COLORREF statusColor = kGreen;
+    std::uint64_t vram = 0;
+    int modScroll = 0, storeScroll = 0, storeCat = -1;  // scrolls in pixels; -1: every category
+    HDC cacheDc = nullptr;
+    HGDIOBJ cacheOld = nullptr;
+    int cacheW = 0, cacheH = 0;
+    HBRUSH glassBrush = nullptr, menuBrush = nullptr;
+    bool hostMissing = false;
+    std::wstring modNotice;
+    std::vector<SaveSpot> spots;  // the save folders found, for the Saves page
+    std::vector<Gdiplus::Bitmap*> previews;  // one per store item, scaled to its card; null until fetched
+    bool previewsStarted = false;
+    Gdiplus::Bitmap* logo = nullptr;
+    Gdiplus::Bitmap* picture = nullptr;
+    int S(int v) const { return MulDiv(v, dpi, 96); }
+};
+Ui g_ui;
+int g_page = -1, g_dx = 0, g_dy = 0;  // where Make puts the next control
+
+// The network part runs on its own thread so the window keeps answering; the result comes back as a message.
+DWORD WINAPI CheckThread(LPVOID wnd) {
+    PostMessageW(static_cast<HWND>(wnd), WM_APP_RELEASE, 0, reinterpret_cast<LPARAM>(new Release(LatestRelease())));
+    return 0;
+}
+DWORD WINAPI FetchThread(LPVOID p) {
+    auto* f = static_cast<Fetch*>(p);
+    f->ok = FetchSetup(f->rel, f->bytes, &f->error);
+    PostMessageW(g_ui.wnd, WM_APP_FETCHED, 0, reinterpret_cast<LPARAM>(f));
+    return 0;
+}
+DWORD WINAPI HostRelThread(LPVOID) {
+    const HostSource* src = SourceOf(kHosts[g_dl.host].id);
+    auto* rel = new HostRelease(src ? LatestHostRelease(*src) : HostRelease{});
+    PostMessageW(g_ui.wnd, WM_APP_HOSTREL, 0, reinterpret_cast<LPARAM>(rel));
+    return 0;
+}
+DWORD WINAPI HostGetThread(LPVOID) {
+    auto* done = new HostDone;
+    if (const HostSource* src = SourceOf(kHosts[g_dl.host].id)) done->exe = InstallHost(*src, g_dl.rel, &g_dl.got, &done->error);
+    PostMessageW(g_ui.wnd, WM_APP_HOSTDONE, 0, reinterpret_cast<LPARAM>(done));
+    return 0;
+}
+std::wstring PreviewFile(std::size_t i) {
+    wchar_t b[32];
+    swprintf_s(b, L"%016llx.img", static_cast<unsigned long long>(std::hash<std::wstring>{}(kStoreItems[i].preview)));
+    return Join(Join(KnownFolder(FOLDERID_LocalAppData), L"Chiev VI\\store"), b);
+}
+// The Store's previews, from the authors' own pages, once each (kept in %LOCALAPPDATA%\Chiev VI\store).
+DWORD WINAPI PreviewThread(LPVOID) {
+    for (std::size_t i = 0; i < std::size(kStoreItems); ++i) {
+        if (!kStoreItems[i].preview[0]) continue;
+        const std::wstring f = PreviewFile(i);
+        if (!IsFile(f)) {
+            std::string body;
+            std::wstring err;
+            if (HttpsGet(kStoreItems[i].preview, body, 8u << 20, &err) != 200 || body.size() < 64) continue;
+            MakeDirs(Parent(f));
+            if (WriteAll(f, body.data(), body.size())) continue;
+        }
+        PostMessageW(g_ui.wnd, WM_APP_PREVIEW, i, 0);
+    }
+    return 0;
+}
+DWORD WINAPI ModRelThread(LPVOID) {
+    const StoreItem& it = kStoreItems[g_job.item];
+    PostMessageW(g_ui.wnd, WM_APP_MODREL, 0, reinterpret_cast<LPARAM>(new HostRelease(LatestModRelease(it.repo, it.asset))));
+    return 0;
+}
+DWORD WINAPI ModGetThread(LPVOID) {
+    auto* d = new ModDone;
+    d->placed = InstallStoreMod(g_ui.ins, g_job.exe, kStoreItems[g_job.item].name, g_job.rel, Recipe(kStoreItems[g_job.item].asset), &d->open, &g_job.got,
+                                &d->error);
+    PostMessageW(g_ui.wnd, WM_APP_MODDONE, 0, reinterpret_cast<LPARAM>(d));
+    return 0;
+}
+std::wstring StoreInstalled(int i) { return IniGet(L"store", kStoreItems[i].name); }
+DWORD WINAPI WaitThread(LPVOID proc) {
+    WaitForSingleObject(static_cast<HANDLE>(proc), INFINITE);
+    DWORD code = 0;
+    GetExitCodeProcess(static_cast<HANDLE>(proc), &code);
+    PostMessageW(g_ui.wnd, WM_APP_EXITED, code, 0);
+    return 0;
+}
+void RunThread(LPTHREAD_START_ROUTINE fn, void* arg) {
+    if (HANDLE t = CreateThread(nullptr, 0, fn, arg, 0, nullptr)) CloseHandle(t);
+}
+
+void AppendTo(HWND edit, const std::wstring& line) {
+    const int len = GetWindowTextLengthW(edit);
+    SendMessageW(edit, EM_SETSEL, len, len);
+    SendMessageW(edit, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(line.c_str()));
+}
+void AppendLog(Kind k, const std::wstring& t, void*) {
+    const wchar_t* tag = k == Kind::Ok ? L"\x2714  " : k == Kind::Note ? L"\x2139  " : k == Kind::Error ? L"\x2716  " : L"";
+    AppendTo(g_ui.log, (k == Kind::Head ? L"\r\n" : L"") + std::wstring(tag) + t + L"\r\n");
+}
+RECT BarRect() {
+    RECT r;
+    GetClientRect(g_ui.wnd, &r);
+    r.left = g_ui.S(kSideW);
+    r.top = r.bottom - g_ui.S(kBarH);
+    return r;
+}
+void PlayLog(const std::wstring& t) {
+    SYSTEMTIME s;
+    GetLocalTime(&s);
+    wchar_t when[16];
+    swprintf_s(when, L"%02d:%02d  ", s.wHour, s.wMinute);
+    if (g_ui.playLog) AppendTo(g_ui.playLog, when + t + L"\r\n");
+    g_ui.lastLine = t;
+    const RECT r = BarRect();
+    InvalidateRect(g_ui.wnd, &r, FALSE);
+}
+std::wstring RawText(HWND c) {
+    const int n = GetWindowTextLengthW(c);
+    std::wstring s(static_cast<std::size_t>(n) + 1, L'\0');
+    GetWindowTextW(c, s.data(), n + 1);
+    s.resize(static_cast<std::size_t>(n));
+    return s;
+}
+std::wstring Text(HWND c) { return CleanDir(RawText(c)); }
+void UpdateStatus() {
+    const std::wstring d = Text(g_ui.game);
+    std::uint32_t stamp = 0;
+    const GameKind gk = CheckGame(d, &stamp);
+    g_ui.gameOk = gk == GameKind::Ok;
+    if (g_ui.gameOk) SetWindowTextW(g_ui.status, (std::wstring(L"\x2714  Game found: ") + kGameBuild + L", the version Chiev VI is made for.").c_str());
+    else if (d.empty()) SetWindowTextW(g_ui.status, L"Pick your game folder with Browse (the folder that has game_scarlett_master.exe).");
+    else if (gk == GameKind::Other)
+        SetWindowTextW(g_ui.status, (L"\x2716  This game is a different version (" + Hex8(stamp) + L"). Chiev VI only works with " + kGameBuild + L".").c_str());
+    else if (gk == GameKind::Unreadable) SetWindowTextW(g_ui.status, L"\x2716  Could not read game_scarlett_master.exe (is the file complete?).");
+    else SetWindowTextW(g_ui.status, L"\x2716  No game_scarlett_master.exe in that folder. Use Browse to pick the right one.");
+
+    const std::wstring lp = Text(g_ui.larp);
+    const std::wstring exe = ResolveLarp(lp);
+    const LarpKind lk = CheckLarp(exe);
+    g_ui.larpOk = lk == LarpKind::Ok;
+    if (lp.empty()) SetWindowTextW(g_ui.larpStatus, L"Pick your larp.exe, or your larp folder (the release's Larp folder, or your source build).");
+    else if (lk == LarpKind::Missing) SetWindowTextW(g_ui.larpStatus, L"\x2716  No larp.exe there. Pick larp.exe itself, or the folder that has it.");
+    else if (lk == LarpKind::NoLoader) SetWindowTextW(g_ui.larpStatus, L"\x2716  This larp is too old (no mods loader). Chiev VI needs larp 1.1.8 or newer.");
+    else SetWindowTextW(g_ui.larpStatus, (L"\x2714  larp found: " + exe).c_str());
+    EnableWindow(GetDlgItem(g_ui.wnd, IDC_INSTALL), g_ui.gameOk && g_ui.larpOk);
+    InvalidateRect(g_ui.status, nullptr, TRUE);
+    InvalidateRect(g_ui.larpStatus, nullptr, TRUE);
+}
+enum class PickKind { Folder, Host, Picture };
+std::wstring PickPath(PickKind kind, const wchar_t* title) {
+    std::wstring out;
+    IFileOpenDialog* dlg = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return out;
+    DWORD opts = 0;
+    dlg->GetOptions(&opts);
+    dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | (kind == PickKind::Folder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST));
+    dlg->SetTitle(title);
+    if (kind == PickKind::Host) {
+        const COMDLG_FILTERSPEC filter[] = {{L"Host (larp.exe, vodka.exe)", L"larp*.exe;vodka*.exe"}, {L"Programs (*.exe)", L"*.exe"}};
+        dlg->SetFileTypes(2, filter);
+    } else if (kind == PickKind::Picture) {
+        const COMDLG_FILTERSPEC filter[] = {{L"Pictures", L"*.png;*.jpg;*.jpeg;*.bmp"}};
+        dlg->SetFileTypes(1, filter);
+    }
+    if (SUCCEEDED(dlg->Show(g_ui.wnd))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dlg->GetResult(&item))) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+                out = path;
+                CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dlg->Release();
+    return out;
+}
+
+HWND Make(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id, DWORD ex = 0, HFONT f = nullptr) {
+    const bool button = lstrcmpiW(cls, L"BUTTON") == 0;
+    if (button) {
+        const DWORD t = style & BS_TYPEMASK;
+        if (t == BS_PUSHBUTTON || t == BS_DEFPUSHBUTTON) style = (style & ~BS_TYPEMASK) | BS_OWNERDRAW;
+    }
+    if (ex & WS_EX_CLIENTEDGE) {
+        ex &= ~WS_EX_CLIENTEDGE;
+        style |= WS_BORDER;
+    }
+    HWND c = CreateWindowExW(ex, cls, text, WS_CHILD | style, g_ui.S(x + g_dx), g_ui.S(y + g_dy), g_ui.S(w), g_ui.S(h), g_ui.wnd,
+                             reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(f ? f : g_ui.font), TRUE);
+    if (lstrcmpiW(cls, L"COMBOBOX") == 0) SetWindowTheme(c, L"DarkMode_CFD", nullptr);
+    else if (lstrcmpiW(cls, L"EDIT") == 0) SetWindowTheme(c, L"DarkMode_Explorer", nullptr);
+    else if (button && (style & BS_TYPEMASK) == BS_AUTOCHECKBOX) SetWindowTheme(c, L"", L"");
+    if (g_page >= 0) g_ui.pages[g_page].push_back(c);
+    else ShowWindow(c, SW_SHOW);
+    return c;
+}
+
+// ------------------------------------------------------------------ launcher state <-> controls
+std::wstring CurrentGame() {
+    const std::wstring g = g_ui.game ? Text(g_ui.game) : std::wstring();
+    return IsGameDir(g) ? g : g_ui.ins.KnownGame();
+}
+int HostIndex(const std::wstring& id) {
+    for (int i = 0; i < kHostCount; ++i)
+        if (id == kHosts[i].id) return i;
+    return 0;
+}
+std::wstring HostExePath(int h) {
+    std::wstring v = HostExe(kHosts[h].id);
+    if (v.empty() && h == 0) v = g_ui.ins.KnownLarp(CurrentGame());
+    return v;
+}
+std::wstring CurrentHostExe() { return ResolveLarp(HostExePath(g_ui.host)); }
+void SelectCombo(HWND cb, const std::wstring& v) {
+    const LRESULT i = SendMessageW(cb, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(v.c_str()));
+    if (i != CB_ERR) SendMessageW(cb, CB_SETCURSEL, static_cast<WPARAM>(i), 0);
+    else SetWindowTextW(cb, v.c_str());
+}
+// The picked item of a list, or what is typed in an editable one.
+std::wstring ComboText(HWND cb) {
+    const LRESULT i = SendMessageW(cb, CB_GETCURSEL, 0, 0);
+    if ((GetWindowLongW(cb, GWL_STYLE) & 3) != CBS_DROPDOWNLIST || i == CB_ERR) return RawText(cb);
+    const LRESULT n = SendMessageW(cb, CB_GETLBTEXTLEN, static_cast<WPARAM>(i), 0);
+    std::wstring s(static_cast<std::size_t>(n) + 1, L'\0');
+    SendMessageW(cb, CB_GETLBTEXT, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(s.data()));
+    s.resize(static_cast<std::size_t>(n));
+    return s;
+}
+void RefreshPlay();
+void RefreshMods() {
+    g_ui.mods = FindMods(g_ui.ins, CurrentHostExe(), CurrentGame());
+    g_ui.modScroll = 0;
+    if (!g_ui.modList) return;
+    g_ui.filling = true;
+    ListView_DeleteAllItems(g_ui.modList);
+    for (int i = 0; i < static_cast<int>(g_ui.mods.size()); ++i) {
+        const Mod& m = g_ui.mods[static_cast<std::size_t>(i)];
+        LVITEMW it{};
+        it.mask = LVIF_TEXT;
+        it.iItem = i;
+        it.pszText = const_cast<wchar_t*>(m.name.c_str());
+        ListView_InsertItem(g_ui.modList, &it);
+        ListView_SetItemText(g_ui.modList, i, 1, const_cast<wchar_t*>(m.kind.c_str()));
+        ListView_SetItemText(g_ui.modList, i, 2, const_cast<wchar_t*>(m.on ? L"on" : L"off"));
+        ListView_SetItemText(g_ui.modList, i, 3, const_cast<wchar_t*>(m.where.c_str()));
+        ListView_SetCheckState(g_ui.modList, i, !IsOff(g_ui.cur, m.path));
+    }
+    g_ui.filling = false;
+}
+void UpdateBudgetNote() {
+    const int b = _wtoi(RawText(g_ui.budget).c_str());
+    const int safe = SafeBudget(g_ui.vram);
+    g_ui.budgetOver = safe && b > safe;
+    std::wstring t;
+    if (!g_ui.vram) t = L"MB of graphics memory for streamed textures. If the game closes on the map, lower it.";
+    else {
+        wchar_t gb[16];
+        swprintf_s(gb, L"%.1f", static_cast<double>(g_ui.vram) / 1024.0);
+        t = std::wstring(L"MB. Your card has ") + gb + L" GB: up to about " + std::to_wstring(safe) + L" MB is safe." +
+            (g_ui.budgetOver ? L" More can fill the card and close the game." : L"");
+    }
+    SetWindowTextW(g_ui.budgetNote, t.c_str());
+    InvalidateRect(g_ui.budgetNote, nullptr, TRUE);
+}
+void LoadPicture() {
+    delete g_ui.picture;
+    g_ui.picture = nullptr;
+    const std::wstring p = IniGet(L"launcher", L"picture");
+    if (p.empty() || !IsFile(p)) return;
+    std::unique_ptr<Gdiplus::Bitmap> b(Gdiplus::Bitmap::FromFile(p.c_str()));
+    if (!b || b->GetLastStatus() != Gdiplus::Ok || b->GetWidth() == 0) return;
+    // Scaled once to the window (cover), with the best filter, so every frame after is a plain copy.
+    const float W = static_cast<float>(g_ui.S(kW)), H = static_cast<float>(g_ui.S(kH));
+    const float pw = static_cast<float>(b->GetWidth()), ph = static_cast<float>(b->GetHeight());
+    const float k = std::max(W / pw, H / ph);
+    auto* fit = new Gdiplus::Bitmap(static_cast<INT>(W), static_cast<INT>(H), PixelFormat32bppARGB);
+    {
+        Gdiplus::Graphics g(fit);
+        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+        g.DrawImage(b.get(), (W - pw * k) / 2, (H - ph * k) / 2, pw * k, ph * k);
+    }
+    g_ui.picture = fit;
+}
+void FillProfiles() {
+    g_ui.filling = true;
+    SendMessageW(g_ui.profile, CB_RESETCONTENT, 0, 0);
+    for (const auto& n : ProfileNames()) SendMessageW(g_ui.profile, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(n.c_str()));
+    SelectCombo(g_ui.profile, g_ui.cur.name);
+    g_ui.filling = false;
+}
+void ProfileToUi() {
+    g_ui.filling = true;
+    g_ui.host = HostIndex(g_ui.cur.host);
+    SelectCombo(g_ui.console, g_ui.cur.s.console == L"series-s" ? L"Xbox Series S" : L"Xbox Series X");
+    SelectCombo(g_ui.upscale, g_ui.cur.s.upscale);
+    SelectCombo(g_ui.res, g_ui.cur.s.res);
+    SelectCombo(g_ui.display, g_ui.cur.s.display);
+    SetWindowTextW(g_ui.pname, g_ui.cur.name.c_str());
+    SetWindowTextW(g_ui.hostExe, HostExePath(g_ui.host).c_str());
+    SetWindowTextW(g_ui.hostLabel, (std::wstring(L"Program of ") + kHosts[g_ui.host].label + L" (its larp.exe or vodka.exe, or its folder):").c_str());
+    SetWindowTextW(g_ui.budget, std::to_wstring(g_ui.cur.s.budget).c_str());
+    SendMessageW(g_ui.exper, BM_SETCHECK, g_ui.cur.s.experimental ? BST_CHECKED : BST_UNCHECKED, 0);
+    SetWindowTextW(g_ui.extra, g_ui.cur.s.extra.c_str());
+    g_ui.filling = false;
+    UpdateBudgetNote();
+    RefreshMods();
+    RefreshPlay();
+    for (int i = 0; i < kHostCount; ++i) InvalidateRect(GetDlgItem(g_ui.wnd, IDC_HOSTBTN + i), nullptr, FALSE);
+}
+void UiToProfile() {
+    g_ui.cur.host = kHosts[g_ui.host].id;
+    g_ui.cur.s.console = ComboText(g_ui.console) == L"Xbox Series S" ? L"series-s" : L"series-x";
+    g_ui.cur.s.upscale = ComboText(g_ui.upscale);
+    std::wstring res = ComboText(g_ui.res);
+    res.erase(std::remove(res.begin(), res.end(), L' '), res.end());
+    if (!res.empty()) g_ui.cur.s.res = res;
+    g_ui.cur.s.display = ComboText(g_ui.display);
+    const int b = _wtoi(RawText(g_ui.budget).c_str());
+    if (b >= 512) g_ui.cur.s.budget = b;
+    g_ui.cur.s.experimental = SendMessageW(g_ui.exper, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    g_ui.cur.s.extra = RawText(g_ui.extra);
+}
+void SaveCurrent() {
+    UiToProfile();
+    SaveProfile(g_ui.cur);
+    RefreshPlay();
+}
+void RefreshSaves();
+void ShowPage(int p) {
+    g_ui.page = p;
+    for (int i = 0; i < kPages; ++i)
+        for (HWND c : g_ui.pages[i]) ShowWindow(c, i == p ? SW_SHOW : SW_HIDE);
+    if (p == kMods) RefreshMods();
+    if (p == kStore && !g_ui.previewsStarted) {
+        g_ui.previewsStarted = true;
+        g_ui.previews.assign(std::size(kStoreItems), nullptr);
+        RunThread(PreviewThread, nullptr);
+    }
+    if (p == kPlay) RefreshPlay();
+    if (p == kSaves) RefreshSaves();
+    if (p == kSettings) SetWindowTextW(g_ui.gameNote, (L"Game folder: " + CurrentGame() + L"   (change it on the Install page)").c_str());
+    RedrawWindow(g_ui.wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+void RefreshPlay() {
+    HWND play = GetDlgItem(g_ui.wnd, IDC_PLAY), stop = GetDlgItem(g_ui.wnd, IDC_STOP);
+    const bool running = g_ui.run.proc != nullptr;
+    if (g_ui.page == kPlay) ShowWindow(stop, running ? SW_SHOW : SW_HIDE);
+    SetWindowTextW(play, running ? L"RUNNING" : L"PLAY");
+    EnableWindow(play, !running);
+    const bool missing = !running && CurrentHostExe().empty();
+    const bool canGet = SourceOf(kHosts[g_ui.host].id) != nullptr;
+    g_ui.hostMissing = missing;
+    if (g_ui.page == kPlay) {
+        for (int k = 0; k < 4; ++k) ShowWindow(GetDlgItem(g_ui.wnd, IDC_SEL + k), missing ? SW_HIDE : SW_SHOW);
+        ShowWindow(play, missing ? SW_HIDE : SW_SHOW);
+        ShowWindow(GetDlgItem(g_ui.wnd, IDC_GOSETTINGS), missing ? SW_HIDE : SW_SHOW);
+        ShowWindow(GetDlgItem(g_ui.wnd, IDC_DOWNLOAD), missing && canGet ? SW_SHOW : SW_HIDE);
+        ShowWindow(GetDlgItem(g_ui.wnd, IDC_HAVEIT), missing ? SW_SHOW : SW_HIDE);
+    }
+    EnableWindow(GetDlgItem(g_ui.wnd, IDC_DOWNLOAD), !g_dl.active);
+    SetWindowTextW(GetDlgItem(g_ui.wnd, IDC_DOWNLOAD), g_dl.active ? L"DOWNLOADING" : L"\x2B07  DOWNLOAD");
+    if (g_dl.active && g_dl.host == g_ui.host) {
+        const double got = static_cast<double>(g_dl.got.load()) / 1048576.0, all = static_cast<double>(g_dl.rel.size) / 1048576.0;
+        wchar_t b[96];
+        if (all > 0) swprintf_s(b, L"DOWNLOADING %.0f%%  (%.0f OF %.0f MB)", got * 100.0 / all, got, all);
+        else swprintf_s(b, L"ASKING GITHUB FOR THE LATEST RELEASE...");
+        g_ui.status_ = b;
+        g_ui.statusColor = kCyan;
+    } else if (running) { g_ui.status_ = L"RUNNING"; g_ui.statusColor = kCyan; }
+    else if (missing) { g_ui.status_ = canGet ? L"NOT ON THIS PC YET: PRESS DOWNLOAD" : L"NOT ON THIS PC YET: PRESS I HAVE IT AND PICK ITS PROGRAM"; g_ui.statusColor = kOrange; }
+    else if (!IsGameDir(CurrentGame())) { g_ui.status_ = L"PICK YOUR GAME FOLDER ON THE INSTALL PAGE"; g_ui.statusColor = kCoral; }
+    else if (CurrentHostExe().empty()) { g_ui.status_ = L"PICK THIS HOST'S PROGRAM IN SETTINGS"; g_ui.statusColor = kCoral; }
+    else { g_ui.status_ = L"READY TO LAUNCH"; g_ui.statusColor = kGreen; }
+    if (g_ui.page == kPlay || g_ui.page == kMods) RedrawWindow(g_ui.wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+std::wstring ModsSummary() {
+    std::vector<std::wstring> on;
+    for (const auto& m : g_ui.mods)
+        if (!IsOff(g_ui.cur, m.path) && m.kind != L"loader") on.push_back(m.name.substr(0, m.name.find(L" (")));
+    if (on.empty()) return L"No mods: the game as it is";
+    std::wstring s;
+    for (std::size_t i = 0; i < on.size() && i < 3; ++i) s += (i ? L", " : L"") + on[i];
+    if (on.size() > 3) s += L" and " + std::to_wstring(on.size() - 3) + L" more";
+    return L"Mods on: " + s;
+}
+
+// ------------------------------------------------------------------ play
+void Play() {
+    if (g_ui.run.proc) return;
+    if (Installer::GameRunning()) { PlayLog(L"The game is already running: close it first."); return; }
+    const std::wstring game = CurrentGame();
+    if (!IsGameDir(game)) { PlayLog(L"Pick your game folder first."); ShowPage(kInstall); return; }
+    const std::wstring exe = CurrentHostExe();
+    if (exe.empty()) { PlayLog(std::wstring(L"Pick the program of ") + kHosts[g_ui.host].label + L" first."); ShowPage(kSettings); return; }
+    {
+        std::vector<std::wstring> menus;
+        for (const Mod& m : FindMods(g_ui.ins, exe, game))
+            if (IsModMenu(m) && !IsOff(g_ui.cur, m.path)) menus.push_back(m.name);
+        if (menus.size() > 1) {
+            PlayLog(L"Two mod menus are on (" + menus[0] + L", " + menus[1] + L"). They clash: switch one off in My Mods.");
+            g_ui.modNotice = L"Only one mod menu can be on: switch one off, then press PLAY.";
+            ShowPage(kMods);
+            return;
+        }
+    }
+    SaveCurrent();
+    PlayLog(L"Starting with profile " + g_ui.cur.name + L" on " + kHosts[g_ui.host].label + L" ...");
+    int switched = 0;
+    for (const Mod& m : FindMods(g_ui.ins, exe, game)) {
+        const bool want = !IsOff(g_ui.cur, m.path);
+        if (m.on == want) continue;
+        const std::wstring err = SwitchMod(m, want);
+        if (err.empty()) { PlayLog(std::wstring(want ? L"on:  " : L"off: ") + m.name); ++switched; }
+        else PlayLog(L"could not switch " + m.name + L": " + err);
+    }
+    if (!switched) PlayLog(L"mods: no change since last time");
+    std::wstring err = StartGame(g_ui.cur, exe, game, &g_ui.run);
+    if (!err.empty()) { PlayLog(err); RefreshPlay(); return; }
+    PlayLog(std::wstring(L"started ") + Leaf(exe) + L" (" + g_ui.cur.s.res + L", " + g_ui.cur.s.upscale + L", " + std::to_wstring(g_ui.cur.s.budget) +
+            L" MB). Its log: " + g_ui.run.log);
+    HANDLE dup = nullptr;
+    DuplicateHandle(GetCurrentProcess(), g_ui.run.proc, GetCurrentProcess(), &dup, SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, 0);
+    RunThread(WaitThread, dup);
+    RefreshPlay();
+}
+void GameExited(DWORD code) {
+    const DWORD minutes = (GetTickCount() - g_ui.run.startTick) / 60000;
+    const std::wstring crash = NewCrashReport(g_ui.run.game, g_ui.run.startTime);
+    if (g_ui.run.proc) CloseHandle(g_ui.run.proc);
+    const std::wstring log = g_ui.run.log;
+    g_ui.run = Launched{};
+    const bool bad = code != 0 || !crash.empty();
+    wchar_t hex[16];
+    swprintf_s(hex, L"0x%08X", code);
+    const std::wstring result = bad ? std::wstring(L"closed with an error (") + hex + L")" : std::wstring(L"closed normally");
+    const int total = _wtoi(IniGet(L"stats", L"minutes", L"0").c_str()) + static_cast<int>(minutes);
+    IniSet(L"stats", L"minutes", std::to_wstring(total));
+    SYSTEMTIME s;
+    GetLocalTime(&s);
+    wchar_t when[32];
+    swprintf_s(when, L"%02d/%02d %02d:%02d", s.wDay, s.wMonth, s.wHour, s.wMinute);
+    IniSet(L"stats", L"last", std::wstring(kHosts[g_ui.host].label) + L", " + std::to_wstring(minutes) + L" min, " + when);
+    IniSet(L"stats", L"last_result", result);
+    PlayLog(L"The game " + result + L" after " + std::to_wstring(minutes) + L" min.");
+    if (bad) {
+        for (const auto& l : LogTail(log, 10)) PlayLog(L"   " + l);
+        if (!crash.empty()) PlayLog(L"Chiev VI crash report: " + crash);
+    }
+    RefreshPlay();
+}
+
+// ------------------------------------------------------------------ saves page
+void RefreshSaves() {
+    g_saveHosts.clear();
+    for (int h = 0; h < static_cast<int>(std::size(kHosts)); ++h) g_saveHosts.push_back(ResolveLarp(HostExePath(h)));
+    g_ui.spots.clear();
+    for (const auto& f : SaveFolders(g_saveHosts)) g_ui.spots.push_back(LookAtSaves(f));
+    std::sort(g_ui.spots.begin(), g_ui.spots.end(), [](const SaveSpot& a, const SaveSpot& b) { return CompareFileTime(&a.newest, &b.newest) > 0; });
+    if (g_ui.page == kSaves) InvalidateRect(g_ui.wnd, nullptr, FALSE);
+    SendMessageW(g_ui.backups, CB_RESETCONTENT, 0, 0);
+    for (const auto& b : Backups()) SendMessageW(g_ui.backups, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(Leaf(b).c_str()));
+    SendMessageW(g_ui.backups, CB_SETCURSEL, 0, 0);
+}
+void SaveMsg(bool ok, const std::wstring& t) {
+    g_ui.saveOk = ok;
+    SetWindowTextW(g_ui.saveMsg, t.c_str());
+    InvalidateRect(g_ui.saveMsg, nullptr, TRUE);
+}
+
+// ------------------------------------------------------------------ drawing
+// Glass: every page is drawn over the sunset (or the player's picture), sharp on Play and frosted (drawn small,
+// then stretched) elsewhere, with see-through panels on top. The frame is kept (cacheDc) so the buttons and the
+// labels can draw what is behind them.
+Gdiplus::Color Gc(COLORREF c, BYTE a = 255) { return Gdiplus::Color(a, GetRValue(c), GetGValue(c), GetBValue(c)); }
+float Sf(int v) { return static_cast<float>(g_ui.S(v)); }
+void Say(Gdiplus::Graphics& g, HDC dc, HFONT f, const std::wstring& t, float x, float y, COLORREF c, float w = 0, float h = 0, BYTE a = 255) {
+    Gdiplus::Font font(dc, f);
+    Gdiplus::SolidBrush b(Gc(c, a));
+    if (w > 0) g.DrawString(t.c_str(), -1, &font, Gdiplus::RectF(x, y, w, h), nullptr, &b);
+    else g.DrawString(t.c_str(), -1, &font, Gdiplus::PointF(x, y), &b);
+}
+void Rounded(Gdiplus::GraphicsPath& p, float x, float y, float w, float h, float r) {
+    const float d = r * 2;
+    p.AddArc(x, y, d, d, 180, 90);
+    p.AddArc(x + w - d, y, d, d, 270, 90);
+    p.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+    p.AddArc(x, y + h - d, d, d, 90, 90);
+    p.CloseFigure();
+}
+// A frosted pane: a light wash, a brighter top edge and a thin light border.
+void Glass(Gdiplus::Graphics& g, float x, float y, float w, float h, float r, BYTE wash = 20, COLORREF tint = RGB(255, 255, 255)) {
+    Gdiplus::GraphicsPath p;
+    Rounded(p, x, y, w, h, r);
+    Gdiplus::SolidBrush fill(Gc(tint, wash));
+    g.FillPath(&fill, &p);
+    Gdiplus::LinearGradientBrush shine(Gdiplus::RectF(x, y - 1, w, h * 0.5f + 2), Gc(RGB(255, 255, 255), 22), Gc(RGB(255, 255, 255), 0),
+                                       Gdiplus::LinearGradientModeVertical);
+    Gdiplus::Region keep;
+    g.GetClip(&keep);
+    g.SetClip(&p, Gdiplus::CombineModeIntersect);
+    g.FillRectangle(&shine, x, y, w, h * 0.5f);
+    g.SetClip(&keep);
+    Gdiplus::Pen edge(Gc(RGB(255, 255, 255), 48), 1.f);
+    g.DrawPath(&edge, &p);
+}
+void Card(Gdiplus::Graphics& g, HDC dc, float x, float y, float w, float h, const std::wstring& tag, const std::wstring& head,
+          const std::wstring& body) {
+    Glass(g, x, y, w, h, Sf(12), 150, kBlack);
+    Say(g, dc, g_ui.tiny, tag, x + Sf(14), y + Sf(12), kOrange);
+    Say(g, dc, g_ui.bold, head, x + Sf(14), y + Sf(30), kText, w - Sf(24), Sf(20));
+    Say(g, dc, g_ui.font, body, x + Sf(14), y + Sf(52), RGB(0xD0, 0xCC, 0xE0), w - Sf(24), h - Sf(58));
+}
+// The sunset (or the picture) over the whole window.
+void Scene(Gdiplus::Graphics& g, float W, float H) {
+    if (g_ui.picture) {
+        const float pw = static_cast<float>(g_ui.picture->GetWidth()), ph = static_cast<float>(g_ui.picture->GetHeight());
+        const float k = std::max(W / pw, H / ph);
+        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+        g.DrawImage(g_ui.picture, (W - pw * k) / 2, (H - ph * k) / 2, pw * k, ph * k);
+        return;
+    }
+    Gdiplus::LinearGradientBrush sky(Gdiplus::RectF(0, 0, W, H + 1), Gc(RGB(0x3B, 0x14, 0x50)), Gc(kBlack), Gdiplus::LinearGradientModeVertical);
+    g.FillRectangle(&sky, 0.f, 0.f, W, H);
+    const float r = Sf(230), cx = W - Sf(290), cy = Sf(250);
+    Gdiplus::GraphicsPath glow;
+    glow.AddEllipse(cx - r * 1.7f, cy - r * 1.7f, r * 3.4f, r * 3.4f);
+    Gdiplus::PathGradientBrush gb(&glow);
+    gb.SetCenterColor(Gc(kPink, 110));
+    Gdiplus::Color edge = Gc(kPink, 0);
+    int n = 1;
+    gb.SetSurroundColors(&edge, &n);
+    g.FillPath(&gb, &glow);
+    // a second, cooler glow low on the left
+    Gdiplus::GraphicsPath glow2;
+    glow2.AddEllipse(Sf(80), H - Sf(420), Sf(700), Sf(560));
+    Gdiplus::PathGradientBrush gb2(&glow2);
+    gb2.SetCenterColor(Gc(RGB(0x1E, 0x96, 0xFF), 70));
+    Gdiplus::Color edge2 = Gc(RGB(0x1E, 0x96, 0xFF), 0);
+    gb2.SetSurroundColors(&edge2, &n);
+    g.FillPath(&gb2, &glow2);
+    Gdiplus::LinearGradientBrush sun(Gdiplus::RectF(cx - r, cy - r, 2 * r, 2 * r + 1), Gc(kOrange), Gc(kPink), Gdiplus::LinearGradientModeVertical);
+    g.FillEllipse(&sun, cx - r, cy - r, 2 * r, 2 * r);
+    Gdiplus::SolidBrush cut(Gc(RGB(0x24, 0x0F, 0x36)));
+    Gdiplus::GraphicsPath disc;
+    disc.AddEllipse(cx - r, cy - r, 2 * r, 2 * r);
+    g.SetClip(&disc);
+    for (int i = 0; i < 6; ++i) g.FillRectangle(&cut, cx - r, cy + Sf(18) + i * Sf(26), 2 * r, Sf(3 + i * 3));
+    g.ResetClip();
+    const float hz = cy + r * 0.55f;
+    Gdiplus::LinearGradientBrush ground(Gdiplus::RectF(0, hz - 1, W, H - hz + 2), Gc(RGB(0x16, 0x08, 0x22)), Gc(kBlack), Gdiplus::LinearGradientModeVertical);
+    g.FillRectangle(&ground, 0.f, hz, W, H - hz);
+    Gdiplus::Pen grid(Gc(kPink, 70), 1.f);
+    for (int i = 1; i < 9; ++i) {
+        const float y = hz + (H - hz) * (i * i) / 64.f;
+        g.DrawLine(&grid, 0.f, y, W, y);
+    }
+    for (int i = -14; i <= 14; ++i) g.DrawLine(&grid, cx + i * Sf(20), hz, cx + i * Sf(150), H);
+}
+std::wstring ModAbout(const Mod& m) {
+    const std::wstring l = Lower(Leaf(m.path));
+    if (l == L"shvi_core.dll") return L"Runs Chiev VI in the game. Off: the menu doesn't load.";
+    if (l == L"trainer.asi") return L"The Chiev VI menu. Press F4 in the game (controller: RB + D-pad left).";
+    if (l == L"modmee.asi") return L"Change how your character looks. By Modmee (GPL-3.0).";
+    if (l == L"xinput1_4.dll") return L"VISE, the loader Modmee and other VISE plugins run on. By letilav0 (MIT).";
+    return Leaf(m.path) + L"  \x00B7  " + m.where;
+}
+// My mods: grouped under headings, scrolled in pixels inside the list area.
+constexpr int kModTop = 150, kModBottom = 552, kModCard = 64, kModGap = 10, kModHead = 30;
+const wchar_t* const kModGroups[] = {L"MOD MENUS  \x00B7  ONLY ONE AT A TIME", L"CHARACTER AND FUN", L"LOADERS AND FRAMEWORKS", L"OTHER MODS"};
+int ModGroup(const Mod& m) {
+    const std::wstring l = Lower(Leaf(m.path));
+    if (IsModMenu(m) || m.kind == L"Chiev VI plugin") return 0;
+    if (l == L"modmee.asi" || l == L"lucia_mandy.asi") return 1;
+    if (l == L"shvi_core.dll" || m.kind == L"loader") return 2;
+    return 3;
+}
+struct Slot {
+    int mod = -1, group = -1;  // a card (mod) or a heading (group)
+    RECT r{};
+};
+std::vector<Slot> ModLayout(int* total = nullptr) {
+    std::vector<Slot> out;
+    int y = kModTop - g_ui.modScroll / 1;
+    const int top = y;
+    for (int grp = 0; grp < 4; ++grp) {
+        bool any = false;
+        for (std::size_t i = 0; i < g_ui.mods.size(); ++i) {
+            if (ModGroup(g_ui.mods[i]) != grp) continue;
+            if (!any) {
+                out.push_back({-1, grp, RECT{g_ui.S(240), g_ui.S(y), g_ui.S(1096), g_ui.S(y + kModHead - 6)}});
+                y += kModHead;
+                any = true;
+            }
+            out.push_back({static_cast<int>(i), grp, RECT{g_ui.S(240), g_ui.S(y), g_ui.S(1096), g_ui.S(y + kModCard)}});
+            y += kModCard + kModGap;
+        }
+    }
+    if (total) *total = y - top;
+    return out;
+}
+void PaintMods(Gdiplus::Graphics& g, HDC dc) {
+    if (g_ui.mods.empty()) {
+        Glass(g, Sf(240), Sf(kModTop), Sf(856), Sf(80), Sf(14), 120, kBlack);
+        Say(g, dc, g_ui.bold, L"No mods found for this host.", Sf(264), Sf(kModTop + 18), kText);
+        Say(g, dc, g_ui.font, L"Pick its program in Settings, or get mods in the Store.", Sf(264), Sf(kModTop + 42), kDim);
+        return;
+    }
+    if (!g_ui.modNotice.empty()) Say(g, dc, g_ui.bold, L"\x26A0  " + g_ui.modNotice, Sf(560), Sf(572), kOrange, Sf(540), Sf(40));
+    g.SetClip(Gdiplus::RectF(Sf(230), Sf(kModTop), Sf(880), Sf(kModBottom - kModTop)));
+    for (const Slot& sl : ModLayout()) {
+        const float x = static_cast<float>(sl.r.left), y = static_cast<float>(sl.r.top), w = static_cast<float>(sl.r.right - sl.r.left),
+                    h = static_cast<float>(sl.r.bottom - sl.r.top);
+        if (y > Sf(kModBottom) || y + h < Sf(kModTop)) continue;
+        if (sl.mod < 0) {
+            Say(g, dc, g_ui.tiny, kModGroups[sl.group], x + Sf(4), y + Sf(8), kOrange);
+            Gdiplus::Pen rule(Gc(RGB(255, 255, 255), 30), 1.f);
+            g.DrawLine(&rule, x + Sf(250), y + Sf(14), x + w, y + Sf(14));
+            continue;
+        }
+        const Mod& m = g_ui.mods[static_cast<std::size_t>(sl.mod)];
+        const bool on = !IsOff(g_ui.cur, m.path);
+        Glass(g, x, y, w, h, Sf(14), on ? 120 : 80, kBlack);
+        const COLORREF col = sl.group == 0 ? kPink : sl.group == 1 ? kOrange : sl.group == 2 ? kCyan : RGB(0x1E, 0x96, 0xFF);
+        Gdiplus::GraphicsPath badge;
+        Rounded(badge, x + Sf(14), y + Sf(12), Sf(40), Sf(40), Sf(10));
+        Gdiplus::LinearGradientBrush bb(Gdiplus::RectF(x + Sf(14), y + Sf(12), Sf(40), Sf(41)), Gc(col, on ? 255 : 110), Gc(col, on ? 150 : 60),
+                                        Gdiplus::LinearGradientModeForwardDiagonal);
+        g.FillPath(&bb, &badge);
+        const wchar_t letter[2] = {static_cast<wchar_t>(towupper(m.name[0])), 0};
+        Gdiplus::Font bf(dc, g_ui.big);
+        Gdiplus::StringFormat center;
+        center.SetAlignment(Gdiplus::StringAlignmentCenter);
+        center.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        Gdiplus::SolidBrush white(Gc(RGB(255, 255, 255), on ? 255 : 140));
+        g.DrawString(letter, 1, &bf, Gdiplus::RectF(x + Sf(14), y + Sf(12), Sf(40), Sf(40)), &center, &white);
+        Say(g, dc, g_ui.bold, m.name, x + Sf(68), y + Sf(12), kText, w - Sf(230), Sf(20), on ? 255 : 150);
+        Say(g, dc, g_ui.font, ModAbout(m), x + Sf(68), y + Sf(33), kDim, w - Sf(230), Sf(20));
+        const float sx = x + w - Sf(70), sy = y + Sf(20), swd = Sf(46), sh = Sf(24);
+        Gdiplus::GraphicsPath pill;
+        Rounded(pill, sx, sy, swd, sh, sh / 2);
+        if (on) {
+            Gdiplus::LinearGradientBrush pf(Gdiplus::RectF(sx, sy, swd + 1, sh), Gc(kPink), Gc(kOrange), Gdiplus::LinearGradientModeHorizontal);
+            g.FillPath(&pf, &pill);
+        } else {
+            Gdiplus::SolidBrush pf(Gc(RGB(255, 255, 255), 30));
+            g.FillPath(&pf, &pill);
+        }
+        Gdiplus::SolidBrush knob(Gc(RGB(255, 255, 255), on ? 255 : 170));
+        g.FillEllipse(&knob, on ? sx + swd - sh + Sf(3) : sx + Sf(3), sy + Sf(3), sh - Sf(6), sh - Sf(6));
+        Say(g, dc, g_ui.tiny, on ? L"ON" : L"OFF", sx - Sf(34), sy + Sf(5), on ? kText : kDim);
+    }
+    g.ResetClip();
+}
+// Saves: one card per save folder found, newest first, with SEND TO and OPEN.
+constexpr int kSaveTop = 136, kSaveCard = 64, kSaveGap = 8, kSaveMax = 4;
+RECT SaveCard(int i) { return RECT{g_ui.S(240), g_ui.S(kSaveTop + i * (kSaveCard + kSaveGap)), g_ui.S(1096), g_ui.S(kSaveTop + i * (kSaveCard + kSaveGap) + kSaveCard)}; }
+RECT SaveSendBtn(const RECT& c) { return RECT{c.right - g_ui.S(250), c.top + g_ui.S(16), c.right - g_ui.S(110), c.bottom - g_ui.S(16)}; }
+RECT SaveOpenBtn(const RECT& c) { return RECT{c.right - g_ui.S(100), c.top + g_ui.S(16), c.right - g_ui.S(16), c.bottom - g_ui.S(16)}; }
+void PaintSaves(Gdiplus::Graphics& g, HDC dc) {
+    Say(g, dc, g_ui.tiny, L"YOUR SAVES, FOUND ON THIS PC  \x00B7  " + std::to_wstring(g_ui.spots.size()) + L" FOLDERS", Sf(240), Sf(108), kOrange);
+    if (g_ui.spots.empty()) {
+        Glass(g, Sf(240), Sf(kSaveTop), Sf(856), Sf(kSaveCard), Sf(14), 140, kBlack);
+        Say(g, dc, g_ui.bold, L"No saves found yet.", Sf(260), Sf(kSaveTop + 12), kText);
+        Say(g, dc, g_ui.font, L"Play once and save: builds keep them in %LOCALAPPDATA%\\<build>\\data\\7952987A\\saves.", Sf(260), Sf(kSaveTop + 34), kDim);
+    }
+    for (int i = 0; i < static_cast<int>(g_ui.spots.size()) && i < kSaveMax; ++i) {
+        const SaveSpot& sp = g_ui.spots[static_cast<std::size_t>(i)];
+        const RECT c = SaveCard(i);
+        const float x = static_cast<float>(c.left), y = static_cast<float>(c.top), w = static_cast<float>(c.right - c.left), h = static_cast<float>(c.bottom - c.top);
+        Glass(g, x, y, w, h, Sf(14), 150, kBlack);
+        Gdiplus::GraphicsPath badge;
+        Rounded(badge, x + Sf(12), y + Sf(12), Sf(40), Sf(40), Sf(10));
+        const COLORREF col = i == 0 ? kGreen : kCyan;
+        Gdiplus::LinearGradientBrush bb(Gdiplus::RectF(x + Sf(12), y + Sf(12), Sf(40), Sf(41)), Gc(col), Gc(col, 120), Gdiplus::LinearGradientModeForwardDiagonal);
+        g.FillPath(&bb, &badge);
+        Gdiplus::Font bf(dc, g_ui.bold);
+        Gdiplus::StringFormat center;
+        center.SetAlignment(Gdiplus::StringAlignmentCenter);
+        center.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        Gdiplus::SolidBrush ink(Gc(kBlack));
+        g.DrawString(std::to_wstring(sp.count).c_str(), -1, &bf, Gdiplus::RectF(x + Sf(12), y + Sf(12), Sf(40), Sf(40)), &center, &ink);
+        Say(g, dc, g_ui.bold, sp.owner + (i == 0 ? L"   \x00B7  NEWEST" : L""), x + Sf(64), y + Sf(10), kText, w - Sf(330), Sf(20));
+        Say(g, dc, g_ui.font, std::to_wstring(sp.count) + (sp.count == 1 ? L" file" : L" files") + L"  \x00B7  last saved " + WhenText(sp.newest) + L"  \x00B7  " + sp.path,
+            x + Sf(64), y + Sf(34), kDim, w - Sf(330), Sf(20));
+        for (int b = 0; b < 2; ++b) {
+            const RECT r = b ? SaveOpenBtn(c) : SaveSendBtn(c);
+            const float bx = static_cast<float>(r.left), by = static_cast<float>(r.top), bw = static_cast<float>(r.right - r.left), bh = static_cast<float>(r.bottom - r.top);
+            Gdiplus::GraphicsPath bp;
+            Rounded(bp, bx, by, bw, bh, Sf(8));
+            if (!b) {
+                Gdiplus::LinearGradientBrush f(Gdiplus::RectF(bx, by, bw + 1, bh), Gc(kPink), Gc(kOrange), Gdiplus::LinearGradientModeHorizontal);
+                g.FillPath(&f, &bp);
+            } else {
+                Gdiplus::SolidBrush f(Gc(RGB(255, 255, 255), 36));
+                g.FillPath(&f, &bp);
+            }
+            Gdiplus::Font f(dc, g_ui.tiny);
+            Gdiplus::SolidBrush t(Gc(RGB(255, 255, 255)));
+            g.DrawString(b ? L"OPEN" : L"SEND TO BUILD  \x25BE", -1, &f, Gdiplus::RectF(bx, by, bw, bh), &center, &t);
+        }
+    }
+    if (g_ui.spots.size() > kSaveMax)
+        Say(g, dc, g_ui.tiny, L"+ " + std::to_wstring(g_ui.spots.size() - kSaveMax) + L" MORE: OPEN THE BACKUPS FOLDER AFTER \"BACK UP ALL\" TO SEE THEM ALL", Sf(240), Sf(kSaveTop + kSaveMax * (kSaveCard + kSaveGap)), kDim);
+    Say(g, dc, g_ui.tiny, L"BACKUPS  \x00B7  DOCUMENTS\\CHIEV VI\\SAVE BACKUPS", Sf(240), Sf(492), kOrange);
+}
+// Store: PortWatch's mods by category, two cards a row. A card opens the mod's own page in the browser.
+const wchar_t* const kStoreCats[] = {L"ALL", L"MOD MENUS", L"FUN AND POWERS", L"TOOLS", L"MULTIPLAYER", L"GRAPHICS", L"FRAMEWORKS"};
+constexpr int kStoreTop = 150, kStoreBottom = 604, kStoreCardH = 222, kStoreGap = 14, kStoreCardW = (856 - 14) / 2, kStoreBanner = 120;
+std::vector<RECT> StoreChips() {
+    std::vector<RECT> out;
+    HDC dc = GetDC(g_ui.wnd);
+    SelectObject(dc, g_ui.tiny);
+    int x = 240;
+    for (const wchar_t* c : kStoreCats) {
+        SIZE sz{};
+        GetTextExtentPoint32W(dc, c, lstrlenW(c), &sz);
+        const int w = MulDiv(sz.cx, 96, g_ui.dpi) + 28;
+        out.push_back(RECT{g_ui.S(x), g_ui.S(104), g_ui.S(x + w), g_ui.S(132)});
+        x += w + 8;
+    }
+    ReleaseDC(g_ui.wnd, dc);
+    return out;
+}
+constexpr int kFeatureH = 200;
+bool ShowFeature() { return g_ui.storeCat <= 0; }  // ALL and MOD MENUS
+RECT FeaturedRect() { return RECT{g_ui.S(240), g_ui.S(kStoreTop - g_ui.storeScroll), g_ui.S(1096), g_ui.S(kStoreTop - g_ui.storeScroll + kFeatureH)}; }
+RECT StoreButton(const RECT& card) {
+    return RECT{card.right - g_ui.S(124), card.bottom - g_ui.S(40), card.right - g_ui.S(14), card.bottom - g_ui.S(10)};
+}
+std::vector<std::pair<int, RECT>> StoreLayout(int* total = nullptr) {
+    std::vector<std::pair<int, RECT>> out;
+    const int colW = kStoreCardW;
+    int n = 0;
+    for (int i = 0; i < static_cast<int>(std::size(kStoreItems)); ++i) {
+        if (g_ui.storeCat >= 0 && kStoreItems[i].cat != g_ui.storeCat) continue;
+        const int col = n % 2, row = n / 2;
+        const int x = 240 + col * (colW + kStoreGap), y = kStoreTop + (ShowFeature() ? kFeatureH + kStoreGap : 0) + row * (kStoreCardH + kStoreGap) - g_ui.storeScroll;
+        out.push_back({i, RECT{g_ui.S(x), g_ui.S(y), g_ui.S(x + colW), g_ui.S(y + kStoreCardH)}});
+        ++n;
+    }
+    if (total) *total = ((n + 1) / 2) * (kStoreCardH + kStoreGap) + (ShowFeature() ? kFeatureH + kStoreGap : 0);
+    return out;
+}
+void PaintStore(Gdiplus::Graphics& g, HDC dc) {
+    const auto chips = StoreChips();
+    for (int c = 0; c < static_cast<int>(chips.size()); ++c) {
+        const RECT& r = chips[static_cast<std::size_t>(c)];
+        const float x = static_cast<float>(r.left), y = static_cast<float>(r.top), w = static_cast<float>(r.right - r.left), h = static_cast<float>(r.bottom - r.top);
+        const bool sel = g_ui.storeCat == c - 1;
+        Gdiplus::GraphicsPath p;
+        Rounded(p, x, y, w, h, h / 2);
+        if (sel) {
+            Gdiplus::LinearGradientBrush f(Gdiplus::RectF(x, y, w + 1, h), Gc(kPink), Gc(kOrange), Gdiplus::LinearGradientModeHorizontal);
+            g.FillPath(&f, &p);
+        } else {
+            Glass(g, x, y, w, h, h / 2, 110, kBlack);
+        }
+        Gdiplus::Font f(dc, g_ui.tiny);
+        Gdiplus::StringFormat center;
+        center.SetAlignment(Gdiplus::StringAlignmentCenter);
+        center.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        Gdiplus::SolidBrush t(Gc(sel ? RGB(255, 255, 255) : RGB(0xC8, 0xC4, 0xD8)));
+        g.DrawString(kStoreCats[c], -1, &f, Gdiplus::RectF(x, y, w, h), &center, &t);
+    }
+    g.SetClip(Gdiplus::RectF(Sf(230), Sf(kStoreTop), Sf(880), Sf(kStoreBottom - kStoreTop)));
+    static const COLORREF catCol[] = {kPink, kOrange, kCyan, RGB(0x9B, 0x5C, 0xFF), RGB(0x1E, 0x96, 0xFF), kGreen};
+    if (ShowFeature()) {
+        // Chiev VI's own menu first: what it puts in one menu, and how to get it
+        const RECT fr = FeaturedRect();
+        const float x = static_cast<float>(fr.left), y = static_cast<float>(fr.top), w = static_cast<float>(fr.right - fr.left), h = static_cast<float>(fr.bottom - fr.top);
+        Gdiplus::GraphicsPath fp;
+        Rounded(fp, x, y, w, h, Sf(16));
+        Glass(g, x, y, w, h, Sf(16), 175, kBlack);
+        Gdiplus::Pen edge(Gc(RGB(255, 255, 255), 60), 1.f);
+        g.DrawPath(&edge, &fp);
+        {
+            // a preview of the menu itself, drawn (no game pictures): header, rows, the selected one lit
+            const float mx = x + w - Sf(250), my = y + Sf(16), mw = Sf(196), rh = Sf(19);
+            Gdiplus::GraphicsPath panel;
+            Rounded(panel, mx, my, mw, Sf(168), Sf(10));
+            Gdiplus::SolidBrush pbg(Gc(RGB(0x0C, 0x08, 0x14), 235));
+            g.FillPath(&pbg, &panel);
+            Gdiplus::GraphicsPath head;
+            Rounded(head, mx, my, mw, Sf(34), Sf(10));
+            Gdiplus::LinearGradientBrush hb(Gdiplus::RectF(mx, my, mw + 1, Sf(34)), Gc(kPink), Gc(kOrange), Gdiplus::LinearGradientModeHorizontal);
+            g.FillPath(&hb, &head);
+            g.FillRectangle(&hb, mx, my + Sf(24), mw, Sf(10));
+            if (g_ui.logo) g.DrawImage(g_ui.logo, mx + Sf(8), my + Sf(5), Sf(24), Sf(24));
+            Say(g, dc, g_ui.bold, L"CHIEV VI", mx + Sf(38), my + Sf(8), RGB(255, 255, 255));
+            static const wchar_t* rows[] = {L"Player", L"Vehicles", L"Lights and siren", L"Open interiors", L"Criminal profile", L"Become someone"};
+            for (int k = 0; k < 6; ++k) {
+                const float ry = my + Sf(40) + k * rh;
+                if (k == 1) {
+                    Gdiplus::SolidBrush sel(Gc(RGB(255, 255, 255), 230));
+                    g.FillRectangle(&sel, mx + Sf(6), ry, mw - Sf(12), rh);
+                }
+                Say(g, dc, g_ui.font, rows[k], mx + Sf(14), ry + Sf(1), k == 1 ? RGB(0x10, 0x0A, 0x18) : RGB(0xE8, 0xE4, 0xF0));
+                Say(g, dc, g_ui.tiny, L"\x203A", mx + mw - Sf(20), ry + Sf(3), k == 1 ? RGB(0x10, 0x0A, 0x18) : kDim);
+            }
+        }
+        Say(g, dc, g_ui.tiny, L"CHIEV VI MENU  \x00B7  F4  \x00B7  FREE, GPL-3.0, OFFLINE", x + Sf(20), y + Sf(16), kOrange);
+        Say(g, dc, g_ui.big, L"One menu instead of five", x + Sf(20), y + Sf(32), RGB(255, 255, 255));
+        Say(g, dc, g_ui.font,
+            L"Other mods each do one thing. The Chiev VI menu puts them together: trainer, car spawner, lights and siren, open interiors, "
+            L"criminal profile, become someone, and Modmee's character editor beside it. One install, one key, no two menus fighting over F4.",
+            x + Sf(20), y + Sf(64), RGB(0xD8, 0xD4, 0xE4), w - Sf(300), Sf(80));
+        const bool have = IsFile(Join(CurrentGame(), L"shvi\\plugins\\trainer.asi"));
+        Say(g, dc, g_ui.tiny, have ? L"\x2713  YOU HAVE IT: PRESS F4 IN THE GAME" : L"NOT IN YOUR GAME YET", x + Sf(176), y + h - Sf(36), have ? kGreen : kDim);
+        const float bx = x + Sf(20), by = y + h - Sf(50), bw = Sf(140), bhh = Sf(36);
+        Gdiplus::GraphicsPath bp;
+        Rounded(bp, bx, by, bw, bhh, Sf(10));
+        Gdiplus::SolidBrush bf(Gc(RGB(255, 255, 255)));
+        g.FillPath(&bf, &bp);
+        Gdiplus::Font f(dc, g_ui.bold);
+        Gdiplus::StringFormat center;
+        center.SetAlignment(Gdiplus::StringAlignmentCenter);
+        center.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        Gdiplus::SolidBrush t(Gc(kBlack));
+        g.DrawString(have ? L"MY MODS" : L"GET IT", -1, &f, Gdiplus::RectF(bx, by, bw, bhh), &center, &t);
+    }
+    for (const auto& [i, r] : StoreLayout()) {
+        const float x = static_cast<float>(r.left), y = static_cast<float>(r.top), w = static_cast<float>(r.right - r.left), h = static_cast<float>(r.bottom - r.top);
+        if (y > Sf(kStoreBottom) || y + h < Sf(kStoreTop)) continue;
+        const StoreItem& it = kStoreItems[i];
+        const COLORREF col = catCol[it.cat % 6];
+        Glass(g, x, y, w, h, Sf(14), 130, kBlack);
+        // the banner: the author's preview, or the category's colours with the first letter
+        const float bh = Sf(kStoreBanner);
+        Gdiplus::GraphicsPath top;
+        Rounded(top, x, y, w, bh + Sf(14), Sf(14));
+        g.SetClip(&top, Gdiplus::CombineModeIntersect);
+        g.IntersectClip(Gdiplus::RectF(x, y, w, bh));
+        Gdiplus::Bitmap* pv = static_cast<std::size_t>(i) < g_ui.previews.size() ? g_ui.previews[static_cast<std::size_t>(i)] : nullptr;
+        if (pv) g.DrawImage(pv, x, y, w, bh);
+        else {
+            Gdiplus::LinearGradientBrush bb(Gdiplus::RectF(x, y, w + 1, bh + 1), Gc(col, 200), Gc(RGB(0x24, 0x0F, 0x36)), Gdiplus::LinearGradientModeForwardDiagonal);
+            g.FillRectangle(&bb, x, y, w, bh);
+            const wchar_t letter[2] = {static_cast<wchar_t>(towupper(it.name[0])), 0};
+            Gdiplus::Font bf(dc, g_ui.huge);
+            Gdiplus::StringFormat center;
+            center.SetAlignment(Gdiplus::StringAlignmentCenter);
+            center.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+            Gdiplus::SolidBrush white(Gc(RGB(255, 255, 255), 200));
+            g.DrawString(letter, 1, &bf, Gdiplus::RectF(x, y, w, bh), &center, &white);
+        }
+        Gdiplus::LinearGradientBrush shade(Gdiplus::RectF(x, y + bh * 0.5f - 1, w, bh * 0.5f + 2), Gc(kBlack, 0), Gc(kBlack, 150), Gdiplus::LinearGradientModeVertical);
+        g.FillRectangle(&shade, x, y + bh * 0.5f, w, bh * 0.5f);
+        g.SetClip(Gdiplus::RectF(Sf(230), Sf(kStoreTop), Sf(880), Sf(kStoreBottom - kStoreTop)));
+        if (it.note[0]) {
+            Gdiplus::Font tf(dc, g_ui.tiny);
+            Gdiplus::RectF tb;
+            g.MeasureString(it.note, -1, &tf, Gdiplus::PointF(0, 0), &tb);
+            const bool ours = it.note[0] != L'O';
+            const float tx = x + w - tb.Width - Sf(22), ty = y + Sf(10);
+            Gdiplus::GraphicsPath tag;
+            Rounded(tag, tx, ty, tb.Width + Sf(12), Sf(20), Sf(10));
+            Gdiplus::SolidBrush tagFill(Gc(ours ? kCyan : kOrange, 235));
+            g.FillPath(&tagFill, &tag);
+            Gdiplus::SolidBrush tagText(Gc(kBlack));
+            g.DrawString(it.note, -1, &tf, Gdiplus::PointF(tx + Sf(6), ty + Sf(3)), &tagText);
+        }
+        Say(g, dc, g_ui.big, it.name, x + Sf(14), y + bh - Sf(30), kText, w - Sf(28), Sf(24));
+        Say(g, dc, g_ui.tiny, std::wstring(L"BY ") + it.author + L"  \x00B7  " + it.licence, x + Sf(14), y + bh + Sf(8), kDim, w - Sf(28), Sf(16));
+        Say(g, dc, g_ui.font, it.about[0] ? it.about : L"No description yet.", x + Sf(14), y + bh + Sf(26), RGB(0xC8, 0xC4, 0xD8), w - Sf(28), Sf(38));
+        Say(g, dc, g_ui.tiny, L"ITS PAGE  \x2197", x + Sf(14), y + h - Sf(28), col);
+        const std::wstring inst = StoreInstalled(i);
+        if (!inst.empty()) Say(g, dc, g_ui.tiny, L"\x2713 INSTALLED " + inst, x + Sf(100), y + h - Sf(28), kGreen);
+        if (it.asset[0]) {
+            const RECT b = StoreButton(r);
+            const float bx = static_cast<float>(b.left), by = static_cast<float>(b.top), bw = static_cast<float>(b.right - b.left), bhh = static_cast<float>(b.bottom - b.top);
+            Gdiplus::GraphicsPath bp;
+            Rounded(bp, bx, by, bw, bhh, Sf(8));
+            const bool busy = g_job.item == i;
+            std::wstring label = inst.empty() ? L"INSTALL" : L"UPDATE";
+            if (busy) {
+                label = L"...";
+                if (g_job.rel.size > 0) label = std::to_wstring(std::min<long long>(99, static_cast<long long>(g_job.got) * 100 / g_job.rel.size)) + L"%";
+            }
+            if (busy || inst.empty()) {
+                Gdiplus::LinearGradientBrush bf(Gdiplus::RectF(bx, by, bw + 1, bhh), Gc(kPink), Gc(kOrange), Gdiplus::LinearGradientModeHorizontal);
+                g.FillPath(&bf, &bp);
+            } else {
+                Gdiplus::SolidBrush bf(Gc(RGB(255, 255, 255), 40));
+                g.FillPath(&bf, &bp);
+            }
+            Gdiplus::Font f(dc, g_ui.tiny);
+            Gdiplus::StringFormat center;
+            center.SetAlignment(Gdiplus::StringAlignmentCenter);
+            center.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+            Gdiplus::SolidBrush t(Gc(RGB(255, 255, 255)));
+            g.DrawString(label.c_str(), -1, &f, Gdiplus::RectF(bx, by, bw, bhh), &center, &t);
+        } else if (!it.note[0] || it.note[0] == L'O') {
+            Say(g, dc, g_ui.tiny, L"NO DOWNLOAD PUBLISHED YET", x + w - Sf(190), y + h - Sf(28), kDim);
+        }
+    }
+    g.ResetClip();
+    Say(g, dc, g_ui.tiny, L"FROM PORTWATCH-VI.XYZ  \x00B7  " + std::to_wstring(std::size(kStoreItems)) + L" MODS  \x00B7  INSTALLS INTO " + kHosts[g_ui.host].label,
+        Sf(560), Sf(76), kDim);
+}
+void Paint(HDC screen) {
+    RECT rc;
+    GetClientRect(g_ui.wnd, &rc);
+    const int W = rc.right, H = rc.bottom;
+    if (!g_ui.cacheDc || g_ui.cacheW != W || g_ui.cacheH != H) {
+        if (g_ui.cacheDc) {
+            DeleteObject(SelectObject(g_ui.cacheDc, g_ui.cacheOld));
+            DeleteDC(g_ui.cacheDc);
+        }
+        g_ui.cacheDc = CreateCompatibleDC(screen);
+        g_ui.cacheOld = SelectObject(g_ui.cacheDc, CreateCompatibleBitmap(screen, W, H));
+        g_ui.cacheW = W;
+        g_ui.cacheH = H;
+    }
+    HDC dc = g_ui.cacheDc;
+    {
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+        const float sw = Sf(kSideW), top = Sf(kTopH), bar = Sf(kBarH), Wf = static_cast<float>(W), Hf = static_cast<float>(H), ch = Hf - bar;
+        if (g_ui.page == kPlay) {
+            Scene(g, Wf, Hf);
+        } else {
+            // frosted: the scene drawn at a twelfth of the size, then stretched
+            const int k = 12;
+            Gdiplus::Bitmap mini(std::max(1, W / k), std::max(1, H / k), PixelFormat32bppARGB);
+            {
+                Gdiplus::Graphics gs(&mini);
+                gs.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                gs.ScaleTransform(1.f / k, 1.f / k);
+                Scene(gs, Wf, Hf);
+            }
+            g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
+            Gdiplus::ImageAttributes ia;
+            ia.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
+            g.DrawImage(&mini, Gdiplus::RectF(0, 0, Wf, Hf), 0, 0, static_cast<float>(mini.GetWidth()), static_cast<float>(mini.GetHeight()),
+                        Gdiplus::UnitPixel, &ia);
+            Gdiplus::SolidBrush dim(Gc(kBlack, 120));
+            g.FillRectangle(&dim, 0.f, 0.f, Wf, Hf);
+        }
+        // the frames: sidebar, top bar and log bar are dark glass
+        Gdiplus::SolidBrush side(Gc(kBlack, 205));
+        g.FillRectangle(&side, 0.f, 0.f, sw, Hf);
+        Gdiplus::SolidBrush topBar(Gc(kBlack, 150));
+        g.FillRectangle(&topBar, sw, 0.f, Wf - sw, top);
+        Gdiplus::SolidBrush logBar(Gc(kBlack, 190));
+        g.FillRectangle(&logBar, sw, ch, Wf - sw, bar);
+        Gdiplus::Pen line(Gc(RGB(255, 255, 255), 30), 1.f);
+        g.DrawLine(&line, sw, ch, Wf, ch);
+        g.DrawLine(&line, sw - 1, 0.f, sw - 1, Hf);
+        g.DrawLine(&line, sw, top, Wf, top);
+
+        if (g_ui.page == kPlay) {
+            const float fade = Sf(640);
+            Gdiplus::LinearGradientBrush left(Gdiplus::RectF(sw - 1, top, fade + 2, ch - top), Gc(kBlack, 215), Gc(kBlack, 0), Gdiplus::LinearGradientModeHorizontal);
+            g.FillRectangle(&left, sw, top, fade, ch - top);
+            const float low = Sf(300);
+            Gdiplus::LinearGradientBrush bottom(Gdiplus::RectF(sw, ch - low - 1, Wf - sw, low + 2), Gc(kBlack, 0), Gc(kBlack, 210), Gdiplus::LinearGradientModeVertical);
+            g.FillRectangle(&bottom, sw, ch - low, Wf - sw, low);
+            // the start panel: one glass pane behind the title, choices and buttons
+            Glass(g, Sf(222), Sf(248), Sf(718), Sf(358), Sf(18), 110, kBlack);
+            const float x = Sf(244);
+            Say(g, dc, g_ui.tiny, L"STORY MODE  \x00B7  CHIEV VI " CHIEV_VERSION_W, x, Sf(264), kOrange);
+            Say(g, dc, g_ui.huge, L"Grand Theft Auto VI", x - Sf(3), Sf(280), kText);
+            Say(g, dc, g_ui.tiny, L"PLAY TIME", x, Sf(338), kDim);
+            const int mins = _wtoi(IniGet(L"stats", L"minutes", L"0").c_str());
+            Say(g, dc, g_ui.bold, mins >= 60 ? std::to_wstring(mins / 60) + L" h " + std::to_wstring(mins % 60) + L" min" : std::to_wstring(mins) + L" min",
+                x, Sf(352), kText);
+            Say(g, dc, g_ui.bold, std::wstring(kHosts[g_ui.host].label) + L"  \x00B7  profile " + g_ui.cur.name, x, Sf(380), kText);
+            Say(g, dc, g_ui.font, ModsSummary(), x, Sf(400), RGB(0xC8, 0xC4, 0xD8));
+            if (g_ui.hostMissing) {
+                const HostSource* src = SourceOf(kHosts[g_ui.host].id);
+                Say(g, dc, g_ui.big, std::wstring(kHosts[g_ui.host].label) + L" isn't on this PC yet", x, Sf(432), kText);
+                Say(g, dc, g_ui.font,
+                    src ? L"DOWNLOAD gets its latest release from github.com/" + Widen(src->repo) +
+                              L", checks it, and sets it up with Chiev VI. No game files."
+                        : std::wstring(L"Get it from its author, then press I HAVE IT and pick its program."),
+                    x, Sf(458), RGB(0xC8, 0xC4, 0xD8), Sf(680), Sf(36));
+            } else {
+                Say(g, dc, g_ui.tiny, L"PROFILE", x, Sf(430), kDim);
+                Say(g, dc, g_ui.tiny, L"CONSOLE", Sf(430), Sf(430), kDim);
+                Say(g, dc, g_ui.tiny, L"UPSCALER", Sf(600), Sf(430), kDim);
+                Say(g, dc, g_ui.tiny, L"RESOLUTION", Sf(770), Sf(430), kDim);
+            }
+            Gdiplus::SolidBrush halo(Gc(g_ui.statusColor, 60));
+            g.FillEllipse(&halo, x - Sf(3), Sf(559), Sf(14), Sf(14));
+            Gdiplus::SolidBrush dot(Gc(g_ui.statusColor));
+            g.FillEllipse(&dot, x, Sf(562), Sf(8), Sf(8));
+            Say(g, dc, g_ui.tiny, g_ui.status_, x + Sf(16), Sf(559), g_ui.statusColor);
+            const std::wstring last = IniGet(L"stats", L"last");
+            if (!last.empty()) Say(g, dc, g_ui.font, L"Last session: " + last + L", " + IniGet(L"stats", L"last_result"), x, Sf(580), kDim);
+            Card(g, dc, Wf - Sf(240), Sf(70), Sf(220), Sf(118), L"WHAT'S NEW", L"Chiev VI " CHIEV_VERSION_W, kWhatsNew);
+            Card(g, dc, Wf - Sf(240), Sf(198), Sf(220), Sf(118), L"YOUR SETUP", std::wstring(g_ui.cur.s.res) + L"  \x00B7  " + g_ui.cur.s.upscale,
+                 std::wstring(g_ui.cur.s.console == L"series-s" ? L"Series S" : L"Series X") + L" profile, " + std::to_wstring(g_ui.cur.s.budget) +
+                     L" MB textures, " + g_ui.cur.s.display + L".");
+        } else {
+            if (g_ui.page != kInstall) Say(g, dc, g_ui.title, kPageTitle[g_ui.page], Sf(236), Sf(60), kText);
+            if (g_ui.page == kMods) PaintMods(g, dc);
+            else if (g_ui.page == kStore) PaintStore(g, dc);
+            else if (g_ui.page == kSaves) PaintSaves(g, dc);
+            else if (g_ui.page == kInstall) Glass(g, Sf(222), Sf(56), Sf(620), Sf(548), Sf(18), 16);
+            else Glass(g, Sf(222), Sf(98), Wf - Sf(244), ch - Sf(110), Sf(18), 16);
+        }
+        if (g_ui.logo) {
+            g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+            g.DrawImage(g_ui.logo, Sf(16), Sf(16), Sf(46), Sf(46));
+        }
+        Say(g, dc, g_ui.title, L"CHIEV", Sf(66), Sf(22), kText);
+        {
+            Gdiplus::Font f(dc, g_ui.title);
+            Gdiplus::RectF box;
+            g.MeasureString(L"CHIEV ", -1, &f, Gdiplus::PointF(0, 0), &box);
+            Say(g, dc, g_ui.title, L"VI", Sf(66) + box.Width - Sf(6), Sf(22), kPink);
+        }
+        Say(g, dc, g_ui.tiny, L"HOSTS", Sf(20), Sf(86), kDim);
+        Say(g, dc, g_ui.tiny, L"Free and open source (GPL-3.0)", Sf(20), Hf - Sf(50), kDim);
+        Say(g, dc, g_ui.tiny, L"github.com/Lechefdev/chiev-launcher", Sf(20), Hf - Sf(32), kDim);
+        Say(g, dc, g_ui.font, g_ui.lastLine, Sf(290), ch + Sf(11), kDim, Wf - sw - Sf(100), Sf(20));
+    }
+    BitBlt(screen, 0, 0, W, H, dc, 0, 0, SRCCOPY);
+    // Labels paint with what is behind them.
+    if (g_ui.glassBrush) DeleteObject(g_ui.glassBrush);
+    g_ui.glassBrush = CreatePatternBrush(static_cast<HBITMAP>(GetCurrentObject(dc, OBJ_BITMAP)));
+}
+// Copies the frame behind a child window into its DC, so it can draw on top of it.
+void Backdrop(HWND child, HDC dc, const RECT& r) {
+    POINT pt{0, 0};
+    MapWindowPoints(child, g_ui.wnd, &pt, 1);
+    if (g_ui.cacheDc) BitBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, g_ui.cacheDc, pt.x + r.left, pt.y + r.top, SRCCOPY);
+}
+// ------------------------------------------------------------------ pickers
+// The Play page's choices are glass buttons that open a dark menu; the combo boxes behind them stay hidden and
+// hold the values, so the rest of the launcher reads them as before.
+constexpr int kPickers = 4;
+HWND PickerCombo(int k) {
+    HWND c[kPickers] = {g_ui.profile, g_ui.console, g_ui.upscale, g_ui.res};
+    return k >= 0 && k < kPickers ? c[k] : nullptr;
+}
+std::vector<std::wstring> g_menuItems;
+std::wstring g_menuCurrent;
+int g_menuWidth = 0;
+void OpenPicker(int k) {
+    HWND cb = PickerCombo(k), btn = GetDlgItem(g_ui.wnd, IDC_SEL + k);
+    g_menuItems.clear();
+    const LRESULT n = SendMessageW(cb, CB_GETCOUNT, 0, 0);
+    for (LRESULT i = 0; i < n; ++i) {
+        const LRESULT len = SendMessageW(cb, CB_GETLBTEXTLEN, static_cast<WPARAM>(i), 0);
+        std::wstring t(static_cast<std::size_t>(len) + 1, L'\0');
+        SendMessageW(cb, CB_GETLBTEXT, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(t.data()));
+        t.resize(static_cast<std::size_t>(len));
+        g_menuItems.push_back(t);
+    }
+    g_menuCurrent = ComboText(cb);
+    RECT r;
+    GetWindowRect(btn, &r);
+    g_menuWidth = r.right - r.left;
+    HMENU m = CreatePopupMenu();
+    MENUINFO mi{sizeof(mi)};
+    mi.fMask = MIM_BACKGROUND;
+    mi.hbrBack = g_ui.menuBrush;
+    SetMenuInfo(m, &mi);
+    for (std::size_t i = 0; i < g_menuItems.size(); ++i) AppendMenuW(m, MF_OWNERDRAW, i + 1, reinterpret_cast<LPCWSTR>(i));
+    const int pick = static_cast<int>(TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY, r.left,
+                                                     r.bottom + g_ui.S(4), 0, g_ui.wnd, nullptr));
+    DestroyMenu(m);
+    if (pick <= 0 || pick > static_cast<int>(g_menuItems.size())) return;
+    const std::wstring v = g_menuItems[static_cast<std::size_t>(pick - 1)];
+    g_ui.filling = true;
+    SendMessageW(cb, CB_SETCURSEL, static_cast<WPARAM>(pick - 1), 0);
+    g_ui.filling = false;
+    if (k == 0) {
+        g_ui.cur = LoadProfile(v);
+        IniSet(L"launcher", L"last", g_ui.cur.name);
+        ProfileToUi();
+    } else {
+        if (k == 3) {
+            g_ui.filling = true;
+            SetWindowTextW(cb, v.c_str());
+            g_ui.filling = false;
+        }
+        SaveCurrent();
+    }
+    RedrawWindow(g_ui.wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+// Sends one build's saves to another: everything is backed up first, then the files are copied over the target's.
+void SendSaves(int i) {
+    const SaveSpot& sp = g_ui.spots[static_cast<std::size_t>(i)];
+    std::vector<std::wstring> found;
+    for (const auto& x : g_ui.spots) found.push_back(x.path);
+    auto targets = SaveTargets(found);
+    targets.erase(std::remove_if(targets.begin(), targets.end(), [&](const auto& t) { return Lower(t.second) == Lower(sp.path); }), targets.end());
+    if (targets.empty()) return;
+    g_menuItems.clear();
+    for (const auto& t : targets) g_menuItems.push_back(t.first);
+    g_menuCurrent.clear();
+    const RECT b = SaveSendBtn(SaveCard(i));
+    POINT pt{b.left, b.bottom + g_ui.S(4)};
+    ClientToScreen(g_ui.wnd, &pt);
+    g_menuWidth = g_ui.S(320);
+    HMENU m = CreatePopupMenu();
+    MENUINFO mi{sizeof(mi)};
+    mi.fMask = MIM_BACKGROUND;
+    mi.hbrBack = g_ui.menuBrush;
+    SetMenuInfo(m, &mi);
+    for (std::size_t k = 0; k < g_menuItems.size(); ++k) AppendMenuW(m, MF_OWNERDRAW, k + 1, reinterpret_cast<LPCWSTR>(k));
+    const int pick = static_cast<int>(TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY, pt.x, pt.y, 0, g_ui.wnd, nullptr));
+    DestroyMenu(m);
+    if (pick <= 0 || pick > static_cast<int>(targets.size())) return;
+    const auto& [name, dest] = targets[static_cast<std::size_t>(pick - 1)];
+    if (Installer::GameRunning()) {
+        SaveMsg(false, L"Close the game first, so no save is half written while it is copied.");
+        return;
+    }
+    const SaveSpot there = LookAtSaves(dest);
+    std::wstring ask = L"Send the saves of " + sp.owner + L" (" + std::to_wstring(sp.count) + L" files, last saved " + WhenText(sp.newest) + L") to " + name + L"?\n\n" +
+                       sp.path + L"\n  \x2192  " + dest + L"\n\n";
+    if (there.count) ask += L"It has " + std::to_wstring(there.count) + L" files (last saved " + WhenText(there.newest) + L"): files with the same name are replaced. ";
+    ask += L"All your saves are backed up first (Documents\\Chiev VI\\Save backups), so you can put them back from this page.";
+    if (MessageBoxW(g_ui.wnd, ask.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    int failedBackup = 0;
+    const std::wstring before = BackupSaves(&failedBackup);
+    if (failedBackup) {
+        SaveMsg(false, L"The backup missed " + std::to_wstring(failedBackup) + L" files, so nothing was copied. Close the game and try again.");
+        return;
+    }
+    const int failed = CopyTree(sp.path, dest);
+    SaveMsg(failed == 0, L"Saves sent to " + name + (failed ? L", but " + std::to_wstring(failed) + L" files could not be copied" : L"") + L". Backup first: " + before);
+    PlayLog(L"Saves of " + sp.owner + L" copied to " + dest + L" (backup: " + before + L")");
+    RefreshSaves();
+}
+void MeasureMenu(MEASUREITEMSTRUCT* m) {
+    m->itemHeight = g_ui.S(34);
+    m->itemWidth = std::max(g_menuWidth - GetSystemMetrics(SM_CXMENUCHECK) - g_ui.S(8), g_ui.S(120));
+}
+void DrawMenuItem(const DRAWITEMSTRUCT* d) {
+    const std::size_t i = static_cast<std::size_t>(d->itemData);
+    if (i >= g_menuItems.size()) return;
+    HDC dc = d->hDC;
+    const RECT r = d->rcItem;
+    const bool sel = d->itemState & ODS_SELECTED, cur = g_menuItems[i] == g_menuCurrent;
+    const float x = static_cast<float>(r.left), y = static_cast<float>(r.top), w = static_cast<float>(r.right - r.left), h = static_cast<float>(r.bottom - r.top);
+    {
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        Gdiplus::SolidBrush bg(Gc(RGB(0x16, 0x11, 0x22)));
+        g.FillRectangle(&bg, x, y, w, h);
+        if (sel) {
+            Gdiplus::GraphicsPath p;
+            Rounded(p, x + Sf(4), y + Sf(2), w - Sf(8), h - Sf(4), Sf(8));
+            Gdiplus::LinearGradientBrush hb(Gdiplus::RectF(x, y, w + 1, h), Gc(kPink, 90), Gc(kOrange, 50), Gdiplus::LinearGradientModeHorizontal);
+            g.FillPath(&hb, &p);
+        }
+        if (cur) {
+            Gdiplus::SolidBrush dot(Gc(kPink));
+            g.FillEllipse(&dot, x + w - Sf(22), y + h / 2 - Sf(4), Sf(8), Sf(8));
+        }
+    }
+    RECT tr{r.left + g_ui.S(14), r.top, r.right - g_ui.S(30), r.bottom};
+    SetBkMode(dc, TRANSPARENT);
+    SelectObject(dc, cur ? g_ui.bold : g_ui.font);
+    SetTextColor(dc, sel || cur ? kText : RGB(0xC8, 0xC4, 0xD8));
+    DrawTextW(dc, g_menuItems[i].c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+void DrawButton(const DRAWITEMSTRUCT* d) {
+    HDC dc = d->hDC;
+    const RECT r = d->rcItem;
+    const int id = static_cast<int>(d->CtlID);
+    const bool down = d->itemState & ODS_SELECTED, dis = d->itemState & ODS_DISABLED, focus = d->itemState & ODS_FOCUS;
+    wchar_t t[160] = {};
+    GetWindowTextW(d->hwndItem, t, 160);
+    Backdrop(d->hwndItem, dc, r);
+    const float x = static_cast<float>(r.left), y = static_cast<float>(r.top), w = static_cast<float>(r.right - r.left), h = static_cast<float>(r.bottom - r.top);
+    const bool nav = (id >= IDC_NAV && id < IDC_NAV + kNavCount) || id == IDC_LOGBAR;
+    const bool hostBtn = id >= IDC_HOSTBTN && id < IDC_HOSTBTN + kHostCount;
+    RECT tr = r;
+    UINT align = DT_CENTER;
+    HFONT font = g_ui.font;
+    COLORREF color = dis ? kDim : kText;
+    {
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        if (id >= IDC_SEL && id < IDC_SEL + kPickers) {
+            Glass(g, x + 1, y + 1, w - 2, h - 2, Sf(10), down ? 170 : 130, kBlack);
+            if (focus || down) {
+                Gdiplus::GraphicsPath p;
+                Rounded(p, x + 1, y + 1, w - 2, h - 2, Sf(10));
+                Gdiplus::Pen pen(Gc(kPink, 210), 1.2f);
+                g.DrawPath(&pen, &p);
+            }
+            Gdiplus::Pen chev(Gc(kText, 200), 1.6f);
+            chev.SetStartCap(Gdiplus::LineCapRound);
+            chev.SetEndCap(Gdiplus::LineCapRound);
+            const float cx = x + w - Sf(20), cy = y + h / 2;
+            g.DrawLine(&chev, cx - Sf(5), cy - Sf(2), cx, cy + Sf(3));
+            g.DrawLine(&chev, cx, cy + Sf(3), cx + Sf(5), cy - Sf(2));
+            const std::wstring v = ComboText(PickerCombo(id - IDC_SEL));
+            lstrcpynW(t, v.c_str(), 160);
+            tr.left += g_ui.S(14);
+            tr.right -= g_ui.S(34);
+            align = DT_LEFT;
+            font = g_ui.bold;
+            color = kText;
+        } else if (nav) {
+            const bool sel = id == IDC_LOGBAR ? g_ui.page == kLog : g_ui.page == id - IDC_NAV;
+            font = g_ui.nav;
+            color = sel ? kText : kDim;
+            if (sel) {
+                Gdiplus::LinearGradientBrush u(Gdiplus::RectF(x + Sf(14), y + h - Sf(4), w - Sf(28) + 1, Sf(3)), Gc(kPink), Gc(kOrange),
+                                               Gdiplus::LinearGradientModeHorizontal);
+                Gdiplus::GraphicsPath up;
+                Rounded(up, x + Sf(14), y + h - Sf(4), w - Sf(28), Sf(3), Sf(1));
+                g.FillPath(&u, &up);
+            }
+        } else if (hostBtn) {
+            const int i = id - IDC_HOSTBTN;
+            const bool sel = i == g_ui.host;
+            if (sel) Glass(g, x + 1, y + 1, w - 2, h - 2, Sf(10), 24);
+            // the host's badge: its two first letters on its colour
+            const float s = Sf(26), bx = x + Sf(12), by = y + (h - s) / 2;
+            Gdiplus::GraphicsPath badge;
+            Rounded(badge, bx, by, s, s, Sf(7));
+            Gdiplus::LinearGradientBrush bb(Gdiplus::RectF(bx, by, s, s + 1), Gc(kHostColor[i % std::size(kHostColor)]),
+                                            Gc(kHostColor[(i + 1) % std::size(kHostColor)], 200), Gdiplus::LinearGradientModeForwardDiagonal);
+            g.FillPath(&bb, &badge);
+            Gdiplus::Font bf(dc, g_ui.tiny);
+            Gdiplus::StringFormat center;
+            center.SetAlignment(Gdiplus::StringAlignmentCenter);
+            center.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+            Gdiplus::SolidBrush white(Gc(RGB(255, 255, 255)));
+            g.DrawString(kHosts[i].badge, -1, &bf, Gdiplus::RectF(bx, by, s, s), &center, &white);
+            const bool set = !ResolveLarp(HostExePath(i)).empty();
+            tr.left = static_cast<LONG>(bx + s + Sf(10));
+            align = DT_LEFT;
+            font = sel ? g_ui.bold : g_ui.font;
+            color = sel ? kText : set ? RGB(0xC8, 0xC4, 0xD8) : kDim;
+        } else if (id == IDC_PLAY || id == IDC_DOWNLOAD) {
+            Gdiplus::GraphicsPath p;
+            Rounded(p, x + 1, y + 1, w - 2, h - 2, Sf(10));
+            Gdiplus::SolidBrush f(dis ? Gc(RGB(255, 255, 255), 60) : Gc(down ? RGB(0xD8, 0xD6, 0xE2) : RGB(0xF7, 0xF6, 0xFB)));
+            g.FillPath(&f, &p);
+            font = g_ui.big;
+            color = dis ? kText : kBlack;
+        } else if (id == IDC_INSTALL) {
+            Gdiplus::GraphicsPath p;
+            Rounded(p, x + 1, y + 1, w - 2, h - 2, Sf(8));
+            Gdiplus::LinearGradientBrush f(Gdiplus::RectF(x, y, w + 1, h), Gc(kPink, dis ? 90 : 255), Gc(kOrange, dis ? 90 : 255), Gdiplus::LinearGradientModeHorizontal);
+            g.FillPath(&f, &p);
+            font = g_ui.bold;
+        } else {
+            Glass(g, x + 1, y + 1, w - 2, h - 2, Sf(8), down ? 46 : 26);
+            if (focus) {
+                Gdiplus::GraphicsPath p;
+                Rounded(p, x + 1, y + 1, w - 2, h - 2, Sf(8));
+                Gdiplus::Pen pen(Gc(kPink, 200), 1.f);
+                g.DrawPath(&pen, &p);
+            }
+            if (id == IDC_GOSETTINGS || id == IDC_STOP || id == IDC_HAVEIT) font = g_ui.bold;
+        }
+    }
+    SetBkMode(dc, TRANSPARENT);
+    SelectObject(dc, font);
+    SetTextColor(dc, color);
+    DrawTextW(dc, t, -1, &tr, align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+// ------------------------------------------------------------------ building the pages
+void BuildPages() {
+    // Top navigation and the sidebar's hosts: always there.
+    g_page = -1;
+    g_dx = g_dy = 0;
+    const int navW[kNavCount] = {62, 88, 70, 92, 64, 80};
+    int x = kW - 24;
+    for (int i = kNavCount - 1; i >= 0; --i) x -= navW[i];
+    for (int i = 0; i < kNavCount; ++i) {
+        Make(L"BUTTON", kPageTitle[i], BS_PUSHBUTTON | WS_TABSTOP, x, 8, navW[i], 36, IDC_NAV + i);
+        x += navW[i];
+    }
+    for (int i = 0; i < kHostCount; ++i) Make(L"BUTTON", kHosts[i].label, BS_PUSHBUTTON | WS_TABSTOP, 8, 106 + i * 42, 184, 38, IDC_HOSTBTN + i);
+    Make(L"BUTTON", L"LOG", BS_PUSHBUTTON | WS_TABSTOP, kSideW + 12, kH - kBarH + 4, 64, kBarH - 8, IDC_LOGBAR);
+
+    // PLAY
+    g_page = kPlay;
+    g_ui.profile = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 240, 448, 180, 300, IDC_PROFILE);
+    g_ui.console = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 430, 448, 160, 200, IDC_CONSOLE);
+    for (const wchar_t* c : {L"Xbox Series X", L"Xbox Series S"}) SendMessageW(g_ui.console, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(c));
+    g_ui.upscale = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 600, 448, 160, 200, IDC_UPSCALE);
+    for (const wchar_t* c : kUpscales) SendMessageW(g_ui.upscale, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(c));
+    g_ui.res = Make(L"COMBOBOX", L"", CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP, 770, 448, 150, 300, IDC_RES);
+    for (const wchar_t* c : kResolutions) SendMessageW(g_ui.res, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(c));
+    for (HWND cb : {g_ui.profile, g_ui.console, g_ui.upscale, g_ui.res}) {
+        g_ui.pages[kPlay].erase(std::remove(g_ui.pages[kPlay].begin(), g_ui.pages[kPlay].end(), cb), g_ui.pages[kPlay].end());
+        ShowWindow(cb, SW_HIDE);
+    }
+    {
+        const int px[kPickers] = {240, 430, 600, 770}, pw[kPickers] = {180, 160, 160, 150};
+        for (int k = 0; k < kPickers; ++k) Make(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, px[k], 446, pw[k], 38, IDC_SEL + k);
+    }
+    Make(L"BUTTON", L"\x2B07  DOWNLOAD", BS_PUSHBUTTON | WS_TABSTOP, 240, 496, 200, 48, IDC_DOWNLOAD);
+    Make(L"BUTTON", L"I HAVE IT", BS_PUSHBUTTON | WS_TABSTOP, 450, 496, 150, 48, IDC_HAVEIT);
+    Make(L"BUTTON", L"PLAY", BS_DEFPUSHBUTTON | WS_TABSTOP, 240, 496, 200, 48, IDC_PLAY);
+    Make(L"BUTTON", L"\x2699  SETTINGS", BS_PUSHBUTTON | WS_TABSTOP, 450, 496, 150, 48, IDC_GOSETTINGS);
+    Make(L"BUTTON", L"STOP GAME", BS_PUSHBUTTON | WS_TABSTOP, 610, 496, 120, 48, IDC_STOP);
+
+    // MODS
+    g_page = kMods;
+    Make(L"STATIC",
+         L"Switch on the mods this profile uses. When you press PLAY, the ones switched off are renamed to .off so nothing "
+         L"loads them, and the others are put back.",
+         0, 240, 104, 840, 36, -1);
+    Make(L"BUTTON", L"Refresh", BS_PUSHBUTTON | WS_TABSTOP, 240, 562, 110, 32, IDC_MREFRESH);
+    Make(L"BUTTON", L"All on", BS_PUSHBUTTON | WS_TABSTOP, 360, 562, 110, 32, IDC_MALLON);
+    Make(L"BUTTON", L"Open its folder", BS_PUSHBUTTON | WS_TABSTOP, 480, 562, 140, 32, IDC_MOPEN);
+
+    // SETTINGS
+    g_page = kSettings;
+    Make(L"STATIC", L"Profile name:", 0, 240, 108, 120, 20, -1, 0, g_ui.bold);
+    g_ui.pname = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 360, 104, 220, 26, IDC_PNAME, WS_EX_CLIENTEDGE);
+    Make(L"BUTTON", L"New profile", BS_PUSHBUTTON | WS_TABSTOP, 590, 103, 120, 28, IDC_PNEW);
+    Make(L"BUTTON", L"Delete profile", BS_PUSHBUTTON | WS_TABSTOP, 720, 103, 120, 28, IDC_PDELETE);
+    Make(L"STATIC", L"Settings below belong to the profile picked on the Play page. To make another one, type a name and press New profile.",
+         0, 240, 136, 840, 20, -1);
+    g_ui.hostLabel = Make(L"STATIC", L"", 0, 240, 172, 840, 20, IDC_HOSTLABEL, 0, g_ui.bold);
+    g_ui.hostExe = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 240, 194, 640, 26, IDC_HOSTEXE, WS_EX_CLIENTEDGE);
+    Make(L"BUTTON", L"Pick...", BS_PUSHBUTTON | WS_TABSTOP, 890, 193, 100, 28, IDC_HOSTPICK);
+    Make(L"STATIC", L"Display mode:", 0, 240, 240, 200, 20, -1, 0, g_ui.bold);
+    g_ui.display = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 240, 262, 200, 200, IDC_DISPLAY);
+    for (const wchar_t* c : kDisplays) SendMessageW(g_ui.display, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(c));
+    Make(L"STATIC", L"Texture streaming budget:", 0, 240, 306, 300, 20, -1, 0, g_ui.bold);
+    g_ui.budget = Make(L"EDIT", L"", ES_NUMBER | WS_TABSTOP, 240, 328, 90, 26, IDC_BUDGET, WS_EX_CLIENTEDGE);
+    g_ui.budgetNote = Make(L"STATIC", L"", 0, 340, 332, 740, 20, IDC_BUDGETNOTE);
+    g_ui.exper = Make(L"BUTTON", L"Turn on Chiev VI's test features (Become someone, item spawns): they can crash the game",
+                      BS_AUTOCHECKBOX | WS_TABSTOP, 240, 368, 760, 24, IDC_EXPER);
+    Make(L"STATIC", L"More host settings (NAME=value; NAME=value):", 0, 240, 404, 400, 20, -1, 0, g_ui.bold);
+    g_ui.extra = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 240, 426, 750, 26, IDC_EXTRA, WS_EX_CLIENTEDGE);
+    Make(L"STATIC", L"Picture behind the Play page (any picture on your PC; nothing is shared):", 0, 240, 470, 700, 20, -1, 0, g_ui.bold);
+    g_ui.bgPath = Make(L"EDIT", L"", ES_AUTOHSCROLL | ES_READONLY | WS_TABSTOP, 240, 492, 540, 26, IDC_BGPATH, WS_EX_CLIENTEDGE);
+    Make(L"BUTTON", L"Pick...", BS_PUSHBUTTON | WS_TABSTOP, 790, 491, 100, 28, IDC_BGPICK);
+    Make(L"BUTTON", L"Clear", BS_PUSHBUTTON | WS_TABSTOP, 900, 491, 90, 28, IDC_BGCLEAR);
+    g_ui.gameNote = Make(L"STATIC", L"", SS_PATHELLIPSIS, 240, 540, 840, 20, IDC_GAMENOTE);
+
+    // SAVES
+    g_page = kSaves;
+    Make(L"BUTTON", L"Back up all now", BS_PUSHBUTTON | WS_TABSTOP, 240, 448, 160, 32, IDC_BACKUP);
+    Make(L"BUTTON", L"Open backups folder", BS_PUSHBUTTON | WS_TABSTOP, 410, 448, 180, 32, IDC_SOPEN);
+    g_ui.backups = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 240, 512, 300, 300, IDC_BACKUPS);
+    Make(L"BUTTON", L"Put this backup back", BS_PUSHBUTTON | WS_TABSTOP, 550, 510, 180, 30, IDC_RESTORE);
+    g_ui.saveMsg = Make(L"STATIC", L"Nothing changes until you press a button. Every copy backs up all your saves first.",
+                        0, 240, 556, 850, 40, IDC_SAVEMSG);
+
+    // LOG
+    g_page = kLog;
+    g_ui.playLog = Make(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, 240, 104, 856, 500, IDC_PLAYLOG, WS_EX_CLIENTEDGE);
+
+    // INSTALL (the installer as it was, moved into the launcher)
+    g_page = kInstall;
+    g_dx = 224;
+    g_dy = 44;
+    Make(L"STATIC", L"Chiev VI " CHIEV_VERSION_W, 0, 16, 12, 560, 34, -1, 0, g_ui.title);
+    Make(L"STATIC",
+         L"Free mod menu for GTA VI story mode, for larp 1.1.8 or newer. Point this installer at your game and at your larp; "
+         L"it puts the menu in the right places. It only goes online when you press Check for updates.",
+         0, 16, 50, 568, 36, -1);
+    Make(L"STATIC", L"1.  Your game folder (the one with game_scarlett_master.exe in it):", 0, 16, 96, 568, 18, -1, 0, g_ui.bold);
+    g_ui.game = Make(L"COMBOBOX", L"", CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP, 16, 116, 466, 200, IDC_GAME);
+    Make(L"BUTTON", L"Browse...", BS_PUSHBUTTON | WS_TABSTOP, 490, 115, 94, 26, IDC_BROWSE);
+    g_ui.status = Make(L"STATIC", L"Looking for your game...", SS_PATHELLIPSIS, 16, 146, 568, 18, IDC_STATUS);
+    Make(L"STATIC", L"2.  Your larp: pick larp.exe, or your larp folder (release or source build):", 0, 16, 178, 568, 18, -1, 0, g_ui.bold);
+    g_ui.larp = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 16, 198, 356, 24, IDC_LARP, WS_EX_CLIENTEDGE);
+    Make(L"BUTTON", L"Pick larp.exe...", BS_PUSHBUTTON | WS_TABSTOP, 380, 197, 102, 26, IDC_LARPEXE);
+    Make(L"BUTTON", L"Pick folder...", BS_PUSHBUTTON | WS_TABSTOP, 490, 197, 94, 26, IDC_LARPDIR);
+    g_ui.larpStatus = Make(L"STATIC", L"", SS_PATHELLIPSIS, 16, 228, 568, 18, IDC_LARPSTATUS);
+    HWND mm = Make(L"BUTTON", L"Also install Modmee Character Editor (by Modmee, free, GPL): opens from Appearance in the menu",
+                   BS_AUTOCHECKBOX | WS_TABSTOP, 16, 254, 568, 22, IDC_MODMEE);
+    if (true) SendMessageW(mm, BM_SETCHECK, BST_CHECKED, 0);
+    else EnableWindow(mm, FALSE);
+    Make(L"STATIC", L"3.", 0, 16, 292, 20, 18, -1, 0, g_ui.bold);
+    Make(L"BUTTON", L"Install", BS_DEFPUSHBUTTON | WS_TABSTOP, 40, 284, 150, 34, IDC_INSTALL, 0, g_ui.bold);
+    Make(L"BUTTON", L"Uninstall", BS_PUSHBUTTON | WS_TABSTOP, 200, 284, 110, 34, IDC_UNINSTALL);
+    Make(L"BUTTON", L"Check", BS_PUSHBUTTON | WS_TABSTOP, 320, 284, 110, 34, IDC_CHECK);
+    Make(L"BUTTON", L"Check for updates", BS_PUSHBUTTON | WS_TABSTOP, 440, 284, 144, 34, IDC_UPDATE);
+    g_ui.log = Make(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, 16, 330, 568, 220, IDC_LOG, WS_EX_CLIENTEDGE);
+    g_page = -1;
+    g_dx = g_dy = 0;
+}
+
+LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CREATE: {
+        g_ui.wnd = wnd;
+        HDC dc = GetDC(wnd);
+        g_ui.dpi = GetDeviceCaps(dc, LOGPIXELSY);
+        ReleaseDC(wnd, dc);
+        const BOOL dark = TRUE;
+        DwmSetWindowAttribute(wnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+        auto mk = [](int pt, int weight) {
+            return CreateFontW(-MulDiv(pt, g_ui.dpi, 72), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+        };
+        g_ui.font = mk(9, FW_NORMAL);
+        g_ui.bold = mk(9, FW_SEMIBOLD);
+        g_ui.big = mk(12, FW_BOLD);
+        g_ui.title = mk(18, FW_BOLD);
+        g_ui.nav = mk(9, FW_BOLD);
+        g_ui.tiny = mk(7, FW_BOLD);
+        g_ui.huge = mk(26, FW_BOLD);
+        g_ui.bgBrush = CreateSolidBrush(kBg);
+        g_ui.fieldBrush = CreateSolidBrush(kField);
+        g_ui.menuBrush = CreateSolidBrush(RGB(0x16, 0x11, 0x22));
+        g_ui.vram = VideoMemoryMB();
+        const void* logo = nullptr;
+        std::size_t logoSize = 0;
+        if (Resource(IDR_LOGO, &logo, &logoSize))
+            if (IStream* s = SHCreateMemStream(static_cast<const BYTE*>(logo), static_cast<UINT>(logoSize))) {
+                g_ui.logo = Gdiplus::Bitmap::FromStream(s);
+                s->Release();
+            }
+        LoadPicture();
+        BuildPages();
+        SetWindowTextW(g_ui.bgPath, IniGet(L"launcher", L"picture").c_str());
+        g_ui.ins.sink = &AppendLog;
+        AppendLog(Kind::Info, L"After installing: go to PLAY, pick your host on the left, press PLAY. In the game press F4.", nullptr);
+        AppendLog(Kind::Info, L"Not working? Start the game once, come back here and press Check.", nullptr);
+        if (g_ui.updated)
+            AppendLog(Kind::Ok, L"Updated to Chiev VI " CHIEV_VERSION_W L". Close the game if it runs, then press Install to put this version in it.", nullptr);
+        PlayLog(L"Chiev VI launcher " CHIEV_VERSION_W L" ready. It only goes online when you press Download, Install or Check for updates.");
+        ShowPage(g_ui.updated ? kInstall : kPlay);
+        PostMessageW(wnd, WM_APP_SEARCH, 0, 0);
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(wnd, &ps);
+        Paint(dc);
+        EndPaint(wnd, &ps);
+        return 0;
+    }
+    case WM_MEASUREITEM: {
+        auto* m = reinterpret_cast<MEASUREITEMSTRUCT*>(lp);
+        if (m->CtlType == ODT_MENU) {
+            MeasureMenu(m);
+            return TRUE;
+        }
+        break;
+    }
+    case WM_DRAWITEM: {
+        const auto* d = reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
+        if (d->CtlType == ODT_BUTTON) {
+            DrawButton(d);
+            return TRUE;
+        }
+        if (d->CtlType == ODT_MENU) {
+            DrawMenuItem(d);
+            return TRUE;
+        }
+        break;
+    }
+    case WM_LBUTTONDOWN: {
+        const POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+        const auto redraw = [&] { RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW); };
+        if (g_ui.page == kMods && pt.y >= g_ui.S(kModTop) && pt.y < g_ui.S(kModBottom)) {
+            for (const Slot& sl : ModLayout())
+                if (sl.mod >= 0 && PtInRect(&sl.r, pt)) {
+                    const Mod& m = g_ui.mods[static_cast<std::size_t>(sl.mod)];
+                    const bool turnOn = IsOff(g_ui.cur, m.path);
+                    SetOff(g_ui.cur, m.path, !turnOn);
+                    g_ui.modNotice.clear();
+                    if (turnOn && IsModMenu(m))
+                        for (const Mod& o : g_ui.mods)
+                            if (&o != &m && IsModMenu(o) && !IsOff(g_ui.cur, o.path)) {
+                                SetOff(g_ui.cur, o.path, true);
+                                g_ui.modNotice = m.name + L" and " + o.name + L" can't run together (both are mod menus): " + o.name + L" is now off.";
+                                PlayLog(g_ui.modNotice);
+                            }
+                    SaveProfile(g_ui.cur);
+                    redraw();
+                }
+        } else if (g_ui.page == kSaves) {
+            for (int i = 0; i < static_cast<int>(g_ui.spots.size()) && i < kSaveMax; ++i) {
+                const RECT c = SaveCard(i), sb = SaveSendBtn(c), ob = SaveOpenBtn(c);
+                if (PtInRect(&sb, pt)) SendSaves(i);
+                else if (PtInRect(&ob, pt)) ShellExecuteW(wnd, L"explore", g_ui.spots[static_cast<std::size_t>(i)].path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            }
+        } else if (g_ui.page == kStore) {
+            const auto chips = StoreChips();
+            for (int c = 0; c < static_cast<int>(chips.size()); ++c)
+                if (PtInRect(&chips[static_cast<std::size_t>(c)], pt)) {
+                    g_ui.storeCat = c - 1;
+                    g_ui.storeScroll = 0;
+                    redraw();
+                    return 0;
+                }
+            if (pt.y >= g_ui.S(kStoreTop) && pt.y < g_ui.S(kStoreBottom))
+                for (const auto& [i, r] : StoreLayout()) {
+                    if (!PtInRect(&r, pt)) continue;
+                    const StoreItem& it = kStoreItems[i];
+                    const RECT btn = StoreButton(r);
+                    if (!PtInRect(&btn, pt) || !it.asset[0]) {
+                        ShellExecuteW(wnd, L"open", it.url, nullptr, nullptr, SW_SHOWNORMAL);
+                        return 0;
+                    }
+                    if (g_job.item >= 0) return 0;
+                    g_job.exe = CurrentHostExe();
+                    if (g_job.exe.empty()) {
+                        g_ui.modNotice = std::wstring(kHosts[g_ui.host].label) + L" isn't on this PC: get it on the Play page first.";
+                        redraw();
+                        return 0;
+                    }
+                    g_job.item = i;
+                    g_ui.modNotice = std::wstring(L"Asking GitHub for ") + it.name + L"'s latest release ...";
+                    RunThread(ModRelThread, nullptr);
+                    redraw();
+                }
+            if (g_ui.storeCat <= 0) {
+                const RECT f = FeaturedRect();
+                if (PtInRect(&f, pt)) ShowPage(IsFile(Join(CurrentGame(), L"shvi\\plugins\\trainer.asi")) ? kMods : kInstall);
+            }
+        }
+        return 0;
+    }
+    case WM_MOUSEWHEEL: {
+        const int step = -GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA * 80;
+        int total = 0;
+        if (g_ui.page == kMods) {
+            ModLayout(&total);
+            g_ui.modScroll = std::clamp(g_ui.modScroll + step, 0, std::max(0, total - (kModBottom - kModTop)));
+        } else if (g_ui.page == kStore) {
+            StoreLayout(&total);
+            g_ui.storeScroll = std::clamp(g_ui.storeScroll + step, 0, std::max(0, total - (kStoreBottom - kStoreTop)));
+        } else return 0;
+        RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        return 0;
+    }
+    case WM_APP_HOSTREL: {
+        std::unique_ptr<HostRelease> rel(reinterpret_cast<HostRelease*>(lp));
+        const HostKind& h = kHosts[g_dl.host];
+        const HostSource* src = SourceOf(h.id);
+        if (!rel->error.empty() || !src) {
+            PlayLog(std::wstring(L"Can't get ") + h.label + L": " + rel->error);
+            g_dl.active = false;
+            RefreshPlay();
+            return 0;
+        }
+        wchar_t mb[32];
+        swprintf_s(mb, L"%.0f MB", static_cast<double>(rel->size) / 1048576.0);
+        const std::wstring ask = std::wstring(L"Download ") + h.label + L" " + Widen(rel->tag) + L" (" + Widen(rel->name) + L", " + mb +
+                                 L") from github.com/" + Widen(src->repo) + L"?\n\nIt is checked against the SHA-256 GitHub publishes, unpacked into "
+                                 L"%LOCALAPPDATA%\\Chiev VI\\hosts, and Chiev VI is put in it. It has no game files: you need your own game.";
+        if (MessageBoxW(wnd, ask.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) != IDYES) {
+            g_dl.active = false;
+            RefreshPlay();
+            return 0;
+        }
+        g_dl.rel = *rel;
+        PlayLog(L"Downloading " + Widen(rel->name) + L" (" + mb + L") ...");
+        SetTimer(wnd, kDlTimer, 300, nullptr);
+        RunThread(HostGetThread, nullptr);
+        RefreshPlay();
+        return 0;
+    }
+    case WM_APP_MODREL: {
+        std::unique_ptr<HostRelease> rel(reinterpret_cast<HostRelease*>(lp));
+        const StoreItem& it = kStoreItems[g_job.item];
+        if (!rel->error.empty()) {
+            g_ui.modNotice = std::wstring(L"Can't install ") + it.name + L": " + rel->error;
+            PlayLog(g_ui.modNotice);
+            g_job.item = -1;
+            RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+            return 0;
+        }
+        wchar_t mb[32];
+        swprintf_s(mb, L"%.1f MB", static_cast<double>(rel->size) / 1048576.0);
+        std::wstring ask = std::wstring(L"Install ") + it.name + L" " + Widen(rel->tag) + L" by " + it.author + L" into " +
+                           kHosts[g_ui.host].label + L"?\n\n" + Widen(rel->name) + L" (" + mb + L") from github.com/" + Widen(it.repo) +
+                           L", checked against the SHA-256 GitHub publishes. Licence: " + it.licence + L".";
+        const std::wstring recipe = Recipe(it.asset);
+        if (recipe.rfind(L"run:", 0) == 0)
+            ask += L"\n\nIt has its own installer or program: Chiev VI unpacks it in %LOCALAPPDATA%\\Chiev VI\\apps and starts " + recipe.substr(4) +
+                   L" (by " + it.author + L"). Follow its window from there.";
+        else if (recipe == L"unpack")
+            ask += L"\n\nIts files need setting up by hand: Chiev VI unpacks them in %LOCALAPPDATA%\\Chiev VI\\apps and opens the folder and its guide.";
+        if (it.cat == 0)
+            ask += L"\n\nIt's a mod menu. Mod menus use the same keys (F4 for most) and draw over the game, so only one can be on: "
+                   L"the other menus (the Chiev VI menu too) will be switched off. Switch back any time in My Mods.";
+        if (!wcscmp(it.name, L"Kerosene") && IsFile(Join(Parent(g_job.exe), L"vise_core.dll")))
+            ask += L"\n\nKerosene puts its own loader (xinput1_4.dll) where VISE's is, so Modmee and VISE plugins stop loading "
+                   L"while it's there. VISE's file is kept as xinput1_4.dll.chiev-backup.";
+        if (MessageBoxW(wnd, ask.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) != IDYES) {
+            g_job.item = -1;
+            RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+            return 0;
+        }
+        g_job.rel = *rel;
+        g_job.got = 0;
+        PlayLog(std::wstring(L"Downloading ") + it.name + L" (" + mb + L") ...");
+        SetTimer(wnd, kDlTimer, 300, nullptr);
+        RunThread(ModGetThread, nullptr);
+        return 0;
+    }
+    case WM_APP_MODDONE: {
+        std::unique_ptr<ModDone> d(reinterpret_cast<ModDone*>(lp));
+        KillTimer(wnd, kDlTimer);
+        const StoreItem& it = kStoreItems[g_job.item];
+        if (d->placed.empty()) g_ui.modNotice = std::wstring(L"Can't install ") + it.name + L": " + d->error;
+        else if (!d->open.empty()) {
+            IniSet(L"store", it.name, Widen(g_job.rel.tag));
+            g_ui.modNotice = std::wstring(it.name) + L" " + Widen(g_job.rel.tag) + L" is in " + (IsDir(d->open) ? d->open : Parent(d->open)) + L".";
+            ShellExecuteW(wnd, L"open", d->open.c_str(), nullptr, IsDir(d->open) ? nullptr : Parent(d->open).c_str(), SW_SHOWNORMAL);
+        } else {
+            IniSet(L"store", it.name, Widen(g_job.rel.tag));
+            g_ui.modNotice = std::wstring(it.name) + L" " + Widen(g_job.rel.tag) + L" is installed (" + std::to_wstring(d->placed.size()) + L" files).";
+            RefreshMods();
+            if (it.cat == 0)  // the new menu stays on, the others go off
+                for (const Mod& m : g_ui.mods) {
+                    bool mine = false;
+                    for (const auto& f : d->placed) mine = mine || Lower(f) == Lower(m.path);
+                    if (!mine && IsModMenu(m) && !IsOff(g_ui.cur, m.path)) {
+                        SetOff(g_ui.cur, m.path, true);
+                        g_ui.modNotice += L" " + m.name + L" is now off (one menu at a time).";
+                    }
+                }
+            SaveProfile(g_ui.cur);
+        }
+        PlayLog(g_ui.modNotice);
+        g_job.item = -1;
+        RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        return 0;
+    }
+    case WM_APP_PREVIEW: {
+        const std::size_t i = wp;
+        if (i >= g_ui.previews.size() || g_ui.previews[i]) return 0;
+        std::unique_ptr<Gdiplus::Bitmap> b(Gdiplus::Bitmap::FromFile(PreviewFile(i).c_str()));
+        if (!b || b->GetLastStatus() != Gdiplus::Ok || !b->GetWidth() || !b->GetHeight()) return 0;
+        const float W = Sf(kStoreCardW), H = Sf(kStoreBanner);
+        const float pw = static_cast<float>(b->GetWidth()), ph = static_cast<float>(b->GetHeight());
+        const float k = std::max(W / pw, H / ph);
+        auto* fit = new Gdiplus::Bitmap(static_cast<INT>(W), static_cast<INT>(H), PixelFormat32bppARGB);
+        {
+            Gdiplus::Graphics g(fit);
+            g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+            g.DrawImage(b.get(), (W - pw * k) / 2, (H - ph * k) / 2, pw * k, ph * k);
+        }
+        g_ui.previews[i] = fit;
+        if (g_ui.page == kStore) RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        return 0;
+    }
+    case WM_TIMER:
+        if (wp == kDlTimer && g_ui.page == kPlay) RefreshPlay();
+        if (wp == kDlTimer && g_ui.page == kStore && g_job.item >= 0) RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        return 0;
+    case WM_APP_HOSTDONE: {
+        std::unique_ptr<HostDone> done(reinterpret_cast<HostDone*>(lp));
+        KillTimer(wnd, kDlTimer);
+        g_dl.active = false;
+        const HostKind& h = kHosts[g_dl.host];
+        if (done->exe.empty()) PlayLog(std::wstring(L"Download of ") + h.label + L" stopped: " + done->error);
+        else {
+            SetHostExe(h.id, done->exe);
+            PlayLog(std::wstring(h.label) + L" " + Widen(g_dl.rel.tag) + L" is ready: " + done->exe);
+            const std::wstring game = CurrentGame();
+            if (IsGameDir(game)) {
+                SetWindowTextW(g_ui.log, L"");
+                g_ui.ins.modmee = true;
+                if (g_ui.ins.Install(game, done->exe)) PlayLog(L"Chiev VI is in it. Press PLAY.");
+                else PlayLog(L"Chiev VI couldn't be put in it: the Install page says why.");
+            } else PlayLog(L"Pick your game folder on the Install page, then press Install there.");
+        }
+        ProfileToUi();
+        return 0;
+    }
+    case WM_APP_EXITED:
+        GameExited(static_cast<DWORD>(wp));
+        return 0;
+    case WM_APP_RELEASE: {
+        std::unique_ptr<Release> rel(reinterpret_cast<Release*>(lp));
+        if (!rel->error.empty()) {
+            AppendLog(Kind::Error, L"Could not check for updates: " + rel->error, nullptr);
+            EnableWindow(GetDlgItem(wnd, IDC_UPDATE), TRUE);
+            return 0;
+        }
+        if (!rel->newer) {
+            AppendLog(Kind::Ok, L"You have the latest version (" CHIEV_VERSION_W L"; GitHub's latest is " + Widen(rel->version) + L").", nullptr);
+            EnableWindow(GetDlgItem(wnd, IDC_UPDATE), TRUE);
+            return 0;
+        }
+        AppendLog(Kind::Note, L"Chiev VI " + Widen(rel->version) + L" is out (you have " CHIEV_VERSION_W L").", nullptr);
+        const std::wstring ask = L"Chiev VI " + Widen(rel->version) + L" is out (you have " CHIEV_VERSION_W L").\n\n"
+                                 L"Download it from GitHub and restart this launcher with it?\n"
+                                 L"The file is checked against the SHA-256 published with the release.";
+        if (MessageBoxW(wnd, ask.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) != IDYES) {
+            EnableWindow(GetDlgItem(wnd, IDC_UPDATE), TRUE);
+            return 0;
+        }
+        AppendLog(Kind::Info, L"Downloading Chiev-VI-Setup.exe " + Widen(rel->version) + L" ...", nullptr);
+        auto* f = new Fetch;
+        f->rel = *rel;
+        RunThread(FetchThread, f);
+        return 0;
+    }
+    case WM_APP_FETCHED: {
+        std::unique_ptr<Fetch> f(reinterpret_cast<Fetch*>(lp));
+        EnableWindow(GetDlgItem(wnd, IDC_UPDATE), TRUE);
+        if (!f->ok) {
+            AppendLog(Kind::Error, L"Update stopped: " + f->error, nullptr);
+            return 0;
+        }
+        AppendLog(Kind::Ok, L"Downloaded; its SHA-256 matches the release.", nullptr);
+        std::wstring err;
+        const std::wstring exe = PlaceSetup(f->bytes, f->rel.version, &err);
+        if (exe.empty()) {
+            AppendLog(Kind::Error, L"Update stopped: " + err, nullptr);
+            return 0;
+        }
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", exe.c_str(), L"--updated", nullptr, SW_SHOWNORMAL)) <= 32) {
+            AppendLog(Kind::Error, L"The new launcher is saved but could not start: open it yourself: " + exe, nullptr);
+            return 0;
+        }
+        DestroyWindow(wnd);
+        return 0;
+    }
+    case WM_APP_SEARCH: {
+        HCURSOR old = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+        // What the last install used comes first; then a search for the game. larp is never guessed: the user picks it.
+        const std::wstring knownGame = g_ui.ins.KnownGame();
+        const std::wstring knownLarp = g_ui.ins.KnownLarp(knownGame);
+        std::vector<std::wstring> dirs = g_ui.ins.FindGameDirs(knownLarp);
+        if (IsGameDir(knownGame)) {
+            dirs.erase(std::remove_if(dirs.begin(), dirs.end(), [&](const std::wstring& d) { return Lower(d) == Lower(knownGame); }), dirs.end());
+            dirs.insert(dirs.begin(), knownGame);
+        }
+        for (const auto& d : dirs) SendMessageW(g_ui.game, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(d.c_str()));
+        if (!dirs.empty()) SendMessageW(g_ui.game, CB_SETCURSEL, 0, 0);
+        if (IsFile(knownLarp)) SetWindowTextW(g_ui.larp, knownLarp.c_str());
+        SetCursor(old);
+        UpdateStatus();
+        if (dirs.size() > 1 && g_ui.gameOk) SetWindowTextW(g_ui.status, L"\x2714  Found more than one game folder: check the one above (click the arrow to change it).");
+        // The profile used last time.
+        const auto names = ProfileNames();
+        std::wstring last = IniGet(L"launcher", L"last");
+        if (std::find(names.begin(), names.end(), last) == names.end()) last = names.front();
+        g_ui.cur = LoadProfile(last);
+        FillProfiles();
+        ProfileToUi();
+        const std::wstring game = CurrentGame();
+        const bool installed = IsGameDir(game) && (IsFile(Join(game, L"shvi\\plugins\\trainer.asi")) || IsFile(Join(game, L"shvi\\plugins\\trainer.asi.off")));
+        if (!g_ui.updated) ShowPage(installed ? kPlay : kInstall);
+        return 0;
+    }
+    case WM_CTLCOLORSTATIC: {
+        HWND c = reinterpret_cast<HWND>(lp);
+        HDC dc = reinterpret_cast<HDC>(wp);
+        if (c == g_ui.log || c == g_ui.playLog || c == g_ui.saveList || c == g_ui.bgPath) {
+            SetTextColor(dc, kText);
+            SetBkColor(dc, kField);
+            return reinterpret_cast<LRESULT>(g_ui.fieldBrush);
+        }
+        SetBkMode(dc, TRANSPARENT);
+        SetBkColor(dc, kBg);
+        POINT pt{0, 0};
+        MapWindowPoints(c, wnd, &pt, 1);
+        SetBrushOrgEx(dc, -pt.x, -pt.y, nullptr);
+        COLORREF col = kText;
+        if (c == g_ui.status) col = g_ui.gameOk ? kCyan : kCoral;
+        else if (c == g_ui.larpStatus) col = g_ui.larpOk ? kCyan : kCoral;
+        else if (c == g_ui.budgetNote) col = g_ui.budgetOver ? kCoral : kDim;
+        else if (c == g_ui.saveMsg) col = g_ui.saveOk ? kCyan : kCoral;
+        else if (c == g_ui.gameNote) col = kDim;
+        SetTextColor(dc, col);
+        return reinterpret_cast<LRESULT>(g_ui.glassBrush ? g_ui.glassBrush : g_ui.bgBrush);
+    }
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX: {
+        HDC dc = reinterpret_cast<HDC>(wp);
+        SetTextColor(dc, kText);
+        SetBkColor(dc, kField);
+        return reinterpret_cast<LRESULT>(g_ui.fieldBrush);
+    }
+    case WM_NOTIFY: {
+        const auto* h = reinterpret_cast<const NMHDR*>(lp);
+        if (h->idFrom == IDC_MODLIST && h->code == LVN_ITEMCHANGED && !g_ui.filling) {
+            const auto* v = reinterpret_cast<const NMLISTVIEW*>(lp);
+            if ((v->uChanged & LVIF_STATE) && ((v->uNewState ^ v->uOldState) & LVIS_STATEIMAGEMASK) && v->iItem >= 0 &&
+                v->iItem < static_cast<int>(g_ui.mods.size())) {
+                const bool on = ListView_GetCheckState(g_ui.modList, v->iItem) != 0;
+                SetOff(g_ui.cur, g_ui.mods[static_cast<std::size_t>(v->iItem)].path, !on);
+                SaveProfile(g_ui.cur);
+            }
+        }
+        break;
+    }
+    case WM_COMMAND: {
+        const int id = LOWORD(wp);
+        const int code = HIWORD(wp);
+        if (id >= IDC_SEL && id < IDC_SEL + kPickers) {
+            OpenPicker(id - IDC_SEL);
+        } else if (id >= IDC_NAV && id < IDC_NAV + kNavCount) {
+            ShowPage(id - IDC_NAV);
+        } else if (id == IDC_LOGBAR) {
+            ShowPage(kLog);
+        } else if (id >= IDC_HOSTBTN && id < IDC_HOSTBTN + kHostCount) {
+            g_ui.host = id - IDC_HOSTBTN;
+            g_ui.cur.host = kHosts[g_ui.host].id;
+            SaveProfile(g_ui.cur);
+            ProfileToUi();
+        } else if (id == IDC_PLAY) {
+            Play();
+        } else if (id == IDC_HAVEIT) {
+            ShowPage(kSettings);
+            SetFocus(g_ui.hostExe);
+        } else if (id == IDC_DOWNLOAD) {
+            if (!g_dl.active) {
+                g_dl.active = true;
+                g_dl.host = g_ui.host;
+                g_dl.got = 0;
+                g_dl.rel = HostRelease{};
+                PlayLog(std::wstring(L"Asking GitHub for the latest ") + kHosts[g_ui.host].label + L" release ...");
+                RunThread(HostRelThread, nullptr);
+                RefreshPlay();
+            }
+        } else if (id == IDC_STOP) {
+            if (g_ui.run.proc && MessageBoxW(wnd, L"Close the game now? Anything not saved in the game is lost.", kTitle, MB_YESNO | MB_ICONWARNING) == IDYES)
+                TerminateProcess(g_ui.run.proc, 1);
+        } else if (id == IDC_GOSETTINGS) {
+            ShowPage(kSettings);
+        } else if (id == IDC_PROFILE && code == CBN_SELCHANGE && !g_ui.filling) {
+            g_ui.cur = LoadProfile(ComboText(g_ui.profile));
+            IniSet(L"launcher", L"last", g_ui.cur.name);
+            ProfileToUi();
+        } else if ((id == IDC_CONSOLE || id == IDC_UPSCALE || id == IDC_DISPLAY) && code == CBN_SELCHANGE && !g_ui.filling) {
+            SaveCurrent();
+        } else if (id == IDC_RES && (code == CBN_SELCHANGE || code == CBN_EDITCHANGE) && !g_ui.filling) {
+            if (code == CBN_SELCHANGE) {
+                const LRESULT i = SendMessageW(g_ui.res, CB_GETCURSEL, 0, 0);
+                wchar_t buf[64] = {};
+                if (i != CB_ERR) SendMessageW(g_ui.res, CB_GETLBTEXT, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(buf));
+                g_ui.filling = true;
+                SetWindowTextW(g_ui.res, buf);
+                g_ui.filling = false;
+            }
+            SaveCurrent();
+        } else if ((id == IDC_BUDGET || id == IDC_EXTRA) && code == EN_CHANGE && !g_ui.filling) {
+            if (id == IDC_BUDGET) UpdateBudgetNote();
+            SaveCurrent();
+        } else if (id == IDC_EXPER && code == BN_CLICKED) {
+            SaveCurrent();
+        } else if (id == IDC_HOSTEXE && code == EN_CHANGE && !g_ui.filling) {
+            SetHostExe(kHosts[g_ui.host].id, Text(g_ui.hostExe));
+            RefreshMods();
+            RefreshPlay();
+            InvalidateRect(GetDlgItem(wnd, IDC_HOSTBTN + g_ui.host), nullptr, FALSE);
+        } else if (id == IDC_HOSTPICK) {
+            const std::wstring p = PickPath(PickKind::Host, (std::wstring(L"Pick the program of ") + kHosts[g_ui.host].label).c_str());
+            if (!p.empty()) SetWindowTextW(g_ui.hostExe, p.c_str());
+        } else if (id == IDC_PNEW) {
+            const std::wstring name = CleanDir(RawText(g_ui.pname));
+            const auto names = ProfileNames();
+            bool taken = false;
+            for (const auto& n : names) taken = taken || Lower(n) == Lower(name);
+            if (name.empty() || name.find_first_of(L"|[]=") != std::wstring::npos)
+                MessageBoxW(wnd, L"Type a name for the new profile first (no | [ ] or =).", kTitle, MB_OK | MB_ICONINFORMATION);
+            else if (taken) MessageBoxW(wnd, L"There is already a profile with that name.", kTitle, MB_OK | MB_ICONINFORMATION);
+            else {
+                UiToProfile();
+                g_ui.cur.name = name;
+                SaveProfile(g_ui.cur);
+                FillProfiles();
+                PlayLog(L"New profile: " + name + L" (a copy of the settings you had).");
+            }
+        } else if (id == IDC_PDELETE) {
+            if (ProfileNames().size() < 2) MessageBoxW(wnd, L"This is the only profile: it can't be deleted.", kTitle, MB_OK | MB_ICONINFORMATION);
+            else if (MessageBoxW(wnd, (L"Delete the profile " + g_ui.cur.name + L"?").c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                DeleteProfile(g_ui.cur.name);
+                g_ui.cur = LoadProfile(ProfileNames().front());
+                IniSet(L"launcher", L"last", g_ui.cur.name);
+                FillProfiles();
+                ProfileToUi();
+            }
+        } else if (id == IDC_BGPICK) {
+            const std::wstring p = PickPath(PickKind::Picture, L"Pick a picture for the Play page");
+            if (!p.empty()) {
+                IniSet(L"launcher", L"picture", p);
+                SetWindowTextW(g_ui.bgPath, p.c_str());
+                LoadPicture();
+            }
+        } else if (id == IDC_BGCLEAR) {
+            IniSet(L"launcher", L"picture", L"");
+            SetWindowTextW(g_ui.bgPath, L"");
+            LoadPicture();
+        } else if (id == IDC_MREFRESH) {
+            RefreshMods();
+        } else if (id == IDC_MALLON) {
+            g_ui.cur.off.clear();
+            SaveProfile(g_ui.cur);
+            RefreshMods();
+        } else if (id == IDC_MOPEN) {
+            const int i = -1;
+            const std::wstring dir = i >= 0 && i < static_cast<int>(g_ui.mods.size()) ? g_ui.mods[static_cast<std::size_t>(i)].where : Parent(CurrentHostExe());
+            if (!dir.empty()) ShellExecuteW(wnd, L"explore", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        } else if (id == IDC_BACKUP) {
+            if (Installer::GameRunning()) SaveMsg(false, L"Close the game first, so no save is half written while it is copied.");
+            else {
+                int failed = 0;
+                const std::wstring dest = BackupSaves(&failed);
+                if (dest.empty()) SaveMsg(false, L"No saves found to back up.");
+                else SaveMsg(failed == 0, L"Backed up to " + dest + (failed ? L" (" + std::to_wstring(failed) + L" files could not be copied)" : L""));
+                RefreshSaves();
+            }
+        } else if (id == IDC_SOPEN) {
+            MakeDirs(BackupRoot());
+            ShellExecuteW(wnd, L"explore", BackupRoot().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        } else if (id == IDC_RESTORE) {
+            const std::wstring name = ComboText(g_ui.backups);
+            if (name.empty()) SaveMsg(false, L"There is no backup yet.");
+            else if (Installer::GameRunning()) SaveMsg(false, L"Close the game first.");
+            else if (MessageBoxW(wnd,
+                                 (L"Put the saves from the backup of " + name +
+                                  L" back?\n\nThe saves you have now are backed up first, so you can undo this.").c_str(),
+                                 kTitle, MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                int failedNow = 0;
+                const std::wstring before = BackupSaves(&failedNow);
+                const int failed = RestoreSaves(Join(BackupRoot(), name));
+                if (failed < 0) SaveMsg(false, L"That backup has no list of where its saves came from (from.txt): nothing was changed.");
+                else SaveMsg(failed == 0, L"Saves from " + name + L" are back." + (before.empty() ? L"" : L" The ones you had are in " + before) +
+                                              (failed ? L" (" + std::to_wstring(failed) + L" files could not be copied)" : L""));
+                RefreshSaves();
+            }
+        } else if (id == IDC_GAME && (code == CBN_EDITCHANGE || code == CBN_SELCHANGE)) {
+            if (code == CBN_SELCHANGE) {
+                const LRESULT i = SendMessageW(g_ui.game, CB_GETCURSEL, 0, 0);
+                if (i != CB_ERR) {
+                    wchar_t buf[MAX_PATH * 2] = {};
+                    SendMessageW(g_ui.game, CB_GETLBTEXT, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(buf));
+                    SetWindowTextW(g_ui.game, buf);
+                }
+            }
+            UpdateStatus();
+        } else if (id == IDC_LARP && code == EN_CHANGE) {
+            UpdateStatus();
+        } else if (id == IDC_BROWSE) {
+            const std::wstring p = PickPath(PickKind::Folder, L"Pick your GTA VI folder (the one with game_scarlett_master.exe in it)");
+            if (!p.empty()) SetWindowTextW(g_ui.game, p.c_str());
+            UpdateStatus();
+        } else if (id == IDC_LARPEXE) {
+            const std::wstring p = PickPath(PickKind::Host, L"Pick your larp.exe");
+            if (!p.empty()) SetWindowTextW(g_ui.larp, p.c_str());
+        } else if (id == IDC_LARPDIR) {
+            const std::wstring p = PickPath(PickKind::Folder, L"Pick your larp folder (the release's Larp folder, or your larp source build)");
+            if (!p.empty()) SetWindowTextW(g_ui.larp, p.c_str());
+        } else if (id == IDC_INSTALL) {
+            SetWindowTextW(g_ui.log, L"");
+            HCURSOR old = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+            g_ui.ins.modmee = SendMessageW(GetDlgItem(wnd, IDC_MODMEE), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            const bool ok = g_ui.ins.Install(Text(g_ui.game), Text(g_ui.larp));
+            SetCursor(old);
+            if (ok && HostExe(L"larp").empty()) SetHostExe(L"larp", ResolveLarp(Text(g_ui.larp)));
+            ProfileToUi();
+            if (ok)
+                MessageBoxW(wnd,
+                            L"Chiev VI is installed!\n\n1. Go to PLAY and press PLAY (or start larp the way you always do).\n2. Load your story save.\n"
+                            L"3. Press F4 (controller: RB + D-pad left) for the menu.\n\nNot working? Start the game once, then come back "
+                            L"here and press Check.",
+                            kTitle, MB_OK | MB_ICONINFORMATION);
+            else MessageBoxW(wnd, L"Something went wrong: read the lines marked \x2716 in the box below.", kTitle, MB_OK | MB_ICONWARNING);
+        } else if (id == IDC_UNINSTALL) {
+            if (MessageBoxW(wnd, L"Take Chiev VI out? Your settings and logs are kept.", kTitle, MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                SetWindowTextW(g_ui.log, L"");
+                g_ui.ins.Uninstall(Text(g_ui.game), Text(g_ui.larp));
+            }
+        } else if (id == IDC_CHECK) {
+            SetWindowTextW(g_ui.log, L"");
+            std::wstring g = Text(g_ui.game);
+            if (!IsGameDir(g)) g = g_ui.ins.KnownGame();
+            g_ui.ins.Check(g, Text(g_ui.larp));
+        } else if (id == IDC_UPDATE) {
+            EnableWindow(GetDlgItem(wnd, IDC_UPDATE), FALSE);
+            AppendLog(Kind::Head, L"Asking GitHub for the latest Chiev VI release ...", nullptr);
+            RunThread(CheckThread, wnd);
+        }
+        return 0;
+    }
+    case WM_CLOSE:
+        if (g_ui.run.proc)
+            MessageBoxW(wnd, L"The game keeps running after this launcher closes.", kTitle, MB_OK | MB_ICONINFORMATION);
+        DestroyWindow(wnd);
+        return 0;
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(wnd, msg, wp, lp);
+}
+
+int RunWindow(HINSTANCE inst, int show, bool updated) {
+    g_ui.updated = updated;
+    // What an update left: the old installer, renamed. It may still be closing, so try for a moment.
+    const std::wstring old = SelfPath() + L".old";
+    for (int i = 0; i < 20 && IsFile(old) && !DeleteFileW(old.c_str()); ++i) Sleep(100);
+    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES};
+    InitCommonControlsEx(&icc);
+    Gdiplus::GdiplusStartupInput gsi;
+    ULONG_PTR gdip = 0;
+    Gdiplus::GdiplusStartup(&gdip, &gsi, nullptr);
+    g_ui.ins.Init(L"");
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = nullptr;
+    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(IDI_CHIEV));
+    if (!wc.hIcon) wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIconSm = wc.hIcon;
+    wc.lpszClassName = L"ChievViLauncher";
+    RegisterClassExW(&wc);
+    HDC dc = GetDC(nullptr);
+    const int dpi = GetDeviceCaps(dc, LOGPIXELSY);
+    ReleaseDC(nullptr, dc);
+    RECT r{0, 0, MulDiv(kW, dpi, 96), MulDiv(kH, dpi, 96)};
+    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+    AdjustWindowRect(&r, style, FALSE);
+    const int w = r.right - r.left, h = r.bottom - r.top;
+    HWND wnd = CreateWindowExW(0, wc.lpszClassName, kTitle, style, std::max(0, (GetSystemMetrics(SM_CXSCREEN) - w) / 2),
+                               std::max(0, (GetSystemMetrics(SM_CYSCREEN) - h) / 2), w, h, nullptr, nullptr, inst, nullptr);
+    ShowWindow(wnd, show);
+    UpdateWindow(wnd);
+    MSG m;
+    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        if (IsDialogMessageW(wnd, &m)) continue;
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+    delete g_ui.logo;
+    delete g_ui.picture;
+    g_ui.logo = g_ui.picture = nullptr;
+    Gdiplus::GdiplusShutdown(gdip);
+    return 0;
+}

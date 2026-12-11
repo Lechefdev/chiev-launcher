@@ -1,0 +1,41 @@
+# Chiev Launcher
+
+A free, open-source launcher for GTA VI PC builds (larp and the builds based on it). One window for your hosts, your mods and your saves.
+
+> The Chiev VI **mod menu** is a separate project: [Lechefdev/chiev-vi](https://github.com/Lechefdev/chiev-vi). The launcher works without it, and the menu works without the launcher.
+
+## What it does
+
+- **Hosts:** larp, LarpCity Neo, VODKA, larp-amd, MiniXS and VIctory-bogdy in one sidebar. A host that isn't on your PC gets a **Download** button: the launcher takes the latest release from that host's own GitHub, picks the build for your graphics card (NVIDIA or AMD), checks it against the SHA-256 GitHub publishes, and unpacks it.
+- **Play:** profiles with resolution, display mode, upscaler, texture budget (a safe value for your card's memory) and console options.
+- **My mods:** every mod the host loads, grouped (mod menus, character and fun, loaders, other), each with an on/off switch. Only one mod menu can be on at a time: they share keys like F4 and draw over the game.
+- **Store:** mods listed on [PortWatch](https://portwatch-vi.xyz/mods), with their own preview pictures. **Install** takes the file from the mod's latest GitHub release, checks its SHA-256 and puts it where the host loads it. Mods that come with their own installer are unpacked and their installer is started.
+- **Saves:** finds the save folders of every build on your PC (larp, Neo, Darner, VIctory, portable builds) and sends saves from one build to another. Everything is backed up first, and any backup can be put back.
+- **Chiev VI menu (optional):** the Install page takes the menu from [chiev-vi's latest release](https://github.com/Lechefdev/chiev-vi/releases/latest), checks it, and puts it in your game.
+
+No game files, pictures or footage are in this repository or its releases. You need your own copy of the game.
+
+## Privacy
+
+No tracking and no telemetry. The launcher only goes online when you press Download, Install, Update or Check for updates, and then only to GitHub (and to the mods' own pages for the Store's pictures).
+
+## Download
+
+Get `Chiev-Launcher.exe` from [Releases](https://github.com/Lechefdev/chiev-launcher/releases/latest). Windows 10 or 11, nothing to install.
+
+## Build
+
+Visual Studio 2022 Build Tools (C++ and CMake):
+
+```
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
+```
+
+`build\Release\Chiev-Launcher.exe` is the whole program.
+
+Headless test: `Chiev-Launcher.exe --action menu --log menu.log` fetches the Chiev VI menu and says what it holds.
+
+## Licence
+
+GPL-3.0-or-later. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for credits.

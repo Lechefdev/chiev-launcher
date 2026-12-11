@@ -1,0 +1,35 @@
+Chiev Launcher
+Copyright (C) 2026 the Chiev contributors
+Licence: GNU General Public License, version 3 or later (see LICENSE).
+
+=====================================================================
+Where it comes from
+=====================================================================
+
+  src/setup.cpp   started as the Chiev VI installer (Chiev-VI-Setup.exe,
+                  tools/installer/setup in github.com/Lechefdev/chiev-vi,
+                  GPL-3.0-or-later).
+
+=====================================================================
+Credits
+=====================================================================
+
+  Kira Launcher (https://github.com/realBritakee/Kira-Launcher,
+  GPL-3.0-or-later): the page layout (hosts sidebar, Play page) follows
+  its look. No code was copied.
+
+  PortWatch (https://portwatch-vi.xyz/mods): the Store's list of mods
+  (src/store.inc). Each mod's name, author, licence, summary and preview
+  picture address are the mod authors' own, as listed there. Pictures are
+  fetched from the authors' pages when the Store is opened; none ship.
+
+  The hosts (larp, LarpCity Neo, VODKA, larp-amd, MiniXS, VIctory-bogdy)
+  and the Store's mods are downloaded from their authors' own GitHub
+  releases when the player asks; none of them are in this repository.
+
+  The Chiev VI menu, Modmee Character Editor (by Modmee, GPL-3.0) and
+  VISE (by letilav0, MIT) come from Chiev VI's own release when the
+  player presses Install; none of them are in this repository.
+
+Grand Theft Auto VI is a trademark of Take-Two Interactive. This project
+is not made or endorsed by Rockstar Games or Take-Two Interactive.
