@@ -5,7 +5,7 @@ project(chiev_launcher LANGUAGES CXX RC)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-set(CHIEV_VERSION "1.0.0" CACHE STRING "Chiev Launcher version")
+set(CHIEV_VERSION "1.0.1" CACHE STRING "Chiev Launcher version")
 
 string(REPLACE "." ";" parts "${CHIEV_VERSION}")
 list(LENGTH parts n)

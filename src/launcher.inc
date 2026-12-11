@@ -16,6 +16,7 @@ struct Profile {
     std::wstring name, host = L"larp";
     LaunchSettings s;
     std::vector<std::wstring> off;  // lower-case full paths (without .off) of the mods switched off
+    std::wstring saves;             // the save home every build of this profile uses (%LOCALAPPDATA%\larp, ...); empty: the host's own
 };
 struct HostKind {
     const wchar_t* id;
@@ -88,6 +89,7 @@ Profile LoadProfile(const std::wstring& name) {
     p.s.experimental = IniGet(sec, L"experimental", L"0") == L"1";
     p.s.extra = IniGet(sec, L"extra");
     p.off = Split(Lower(IniGet(sec, L"off")), L'|');
+    p.saves = IniGet(sec, L"saves");
     return p;
 }
 void SaveProfile(const Profile& p) {
@@ -101,6 +103,7 @@ void SaveProfile(const Profile& p) {
     IniSet(sec, L"experimental", p.s.experimental ? L"1" : L"0");
     IniSet(sec, L"extra", p.s.extra);
     IniSet(sec, L"off", JoinList(p.off, L'|'));
+    IniSet(sec, L"saves", p.saves);
     std::vector<std::wstring> names = ProfileNames();
     bool known = false;
     for (const auto& n : names) known = known || Lower(n) == Lower(p.name);
@@ -257,12 +260,26 @@ std::wstring StartGame(const Profile& p, const std::wstring& hostExe, const std:
     auto set = [](const wchar_t* k, const std::wstring& v) { SetEnvironmentVariableW(k, v.empty() ? nullptr : v.c_str()); };
     set(L"LARP_RESOLUTION", p.s.res);
     set(L"LARP_DISPLAY_MODE", p.s.display);
-    set(L"LARP_UPSCALER_SCALE", p.s.upscale);
+    // VODKA takes the upscaler mode as a number (0.667), larp as its name.
+    std::wstring scale = p.s.upscale;
+    if (Lower(Leaf(hostExe)) == L"vodka.exe") {
+        const std::pair<const wchar_t*, const wchar_t*> nums[] = {{L"ultra quality", L"0.77"}, {L"quality", L"0.667"}, {L"balanced", L"0.58"},
+                                                                  {L"performance", L"0.5"}, {L"ultra performance", L"0.34"}};
+        for (const auto& [n, v] : nums)
+            if (Lower(scale) == n) scale = v;
+    }
+    set(L"LARP_UPSCALER_SCALE", scale);
     set(L"LARP_GAME_DIR", game);
-    if (Env(L"LARP_DLSS_PATH").empty()) set(L"LARP_DLSS_PATH", DlssPath());
+    // A dlss folder beside the host (VODKA's downloader puts DLSS and Ray Reconstruction there) wins over the shared one.
+    static const std::wstring dlssBefore = Env(L"LARP_DLSS_PATH");
+    const std::wstring ownDlss = Join(Parent(hostExe), L"dlss");
+    set(L"LARP_DLSS_PATH", IsFile(Join(ownDlss, L"nvngx_dlss.dll")) ? ownDlss : !dlssBefore.empty() ? dlssBefore : DlssPath());
     set(L"LARP_SHADER_REPLACE", ShaderReplace(hostExe));
     set(L"SHVI_LOAD_DLLS", L"");  // the old patched-launcher way: it turns the mods-folder start off
     set(L"LARP_LOAD_DLLS", L"");
+    // The save the player picked: every larp-based build reads its data (saves, settings) from LARP_DATA_DIR.
+    static const std::wstring dataDirBefore = Env(L"LARP_DATA_DIR");
+    set(L"LARP_DATA_DIR", p.saves.empty() ? dataDirBefore : Join(p.saves, L"data"));
     set(L"SHVI_EXPERIMENTAL_ITEM", p.s.experimental ? L"1" : L"");
     set(L"SHVI_EXPERIMENTAL_BECOME", p.s.experimental ? L"1" : L"");
     for (const auto& kv : Split(p.s.extra, L';')) {

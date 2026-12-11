@@ -14,13 +14,15 @@ enum : int {
     IDC_SAVELIST = 290, IDC_BACKUP, IDC_SOPEN, IDC_BACKUPS, IDC_RESTORE, IDC_SAVEMSG,
     IDC_PLAYLOG = 300,
     IDC_DOWNLOAD = 330, IDC_HAVEIT,
-    IDC_SEL = 320,  // + picker (profile, console, upscaler, resolution)
+    IDC_HOSTVER = 340, IDC_HOSTUPD, IDC_HOSTGET, IDC_HOSTUPDNOTE, IDC_VERPICK, IDC_SAVEPICK, IDC_AUTOCHECK,
+    IDC_SEL = 320,  // + picker (profile, version, console, upscaler, resolution, save)
 };
 #include "store.inc"
 enum Page { kPlay, kMods, kStore, kSettings, kSaves, kInstall, kLog, kPages };
 const wchar_t* const kPageTitle[kPages] = {L"PLAY", L"MY MODS", L"STORE", L"SETTINGS", L"SAVES", L"INSTALL", L"LOG"};
 constexpr int kNavCount = 6;
 constexpr int kHostCount = static_cast<int>(std::size(kHosts));
+constexpr int kPickers = 6;
 constexpr UINT WM_APP_SEARCH = WM_APP + 1;
 constexpr UINT WM_APP_RELEASE = WM_APP + 2;  // lParam: Release* (the check's answer)
 constexpr UINT WM_APP_FETCHED = WM_APP + 3;  // lParam: Fetch* (the download's result)
@@ -30,6 +32,7 @@ constexpr UINT WM_APP_HOSTDONE = WM_APP + 6; // lParam: HostDone* (the download'
 constexpr UINT WM_APP_PREVIEW = WM_APP + 7;  // wParam: store item whose preview is in the cache
 constexpr UINT WM_APP_MODREL = WM_APP + 8;   // lParam: HostRelease* (a store mod's latest release)
 constexpr UINT WM_APP_MODDONE = WM_APP + 9;  // lParam: ModDone*
+constexpr UINT WM_APP_HOSTCHECK = WM_APP + 10;  // wParam: host index, lParam: HostRelease* (Check for updates)
 struct ModDone {
     std::vector<std::wstring> placed;
     std::wstring error, open;
@@ -56,7 +59,7 @@ constexpr COLORREF kBlack = RGB(0x08, 0x07, 0x0E), kBg = RGB(0x12, 0x0E, 0x1C), 
                    kLine = RGB(0x3A, 0x2E, 0x55), kText = RGB(0xEE, 0xEC, 0xF8), kDim = RGB(0x9A, 0x94, 0xB0), kPink = RGB(0xFF, 0x2D, 0x95),
                    kOrange = RGB(0xFF, 0x9F, 0x43), kCoral = RGB(0xFF, 0x5E, 0x6E), kCyan = RGB(0x2D, 0xE2, 0xD6), kGreen = RGB(0x3D, 0xDC, 0x84);
 constexpr COLORREF kHostColor[] = {kPink, kOrange, kCyan, RGB(0x1E, 0x96, 0xFF), RGB(0x9B, 0x5C, 0xFF), kGreen};
-constexpr wchar_t kWhatsNew[] = L"Spawned cars no longer crash the game when you get in. Lights and siren, open interiors.";
+constexpr wchar_t kWhatsNew[] = L"Pick any version and any save on the Play page. Tells you when a host has a new version. VODKA fixes.";
 
 struct Fetch {
     Release rel;
@@ -69,7 +72,8 @@ struct Ui {
     HWND wnd = nullptr, game = nullptr, status = nullptr, larp = nullptr, larpStatus = nullptr, log = nullptr;
     HWND profile = nullptr, console = nullptr, upscale = nullptr, res = nullptr, modList = nullptr, pname = nullptr, hostExe = nullptr,
          display = nullptr, budget = nullptr, budgetNote = nullptr, exper = nullptr, extra = nullptr, bgPath = nullptr, gameNote = nullptr,
-         hostLabel = nullptr, saveList = nullptr, backups = nullptr, saveMsg = nullptr, playLog = nullptr;
+         hostLabel = nullptr, saveList = nullptr, backups = nullptr, saveMsg = nullptr, playLog = nullptr, hostVer = nullptr,
+         hostUpdNote = nullptr, verPick = nullptr, savePick = nullptr;
     HFONT font = nullptr, bold = nullptr, big = nullptr, title = nullptr, nav = nullptr, tiny = nullptr, huge = nullptr;
     HBRUSH bgBrush = nullptr, fieldBrush = nullptr;
     int dpi = 96;
@@ -92,6 +96,10 @@ struct Ui {
     int cacheW = 0, cacheH = 0;
     HBRUSH glassBrush = nullptr, menuBrush = nullptr;
     bool hostMissing = false;
+    int checking = 0;                // hosts a Check for updates is still asking GitHub about
+    std::string newer[kHostCount];   // per host: the newer release the last check found, empty: none
+    std::vector<std::wstring> checkFound;  // what the running check found, for its summary
+    COLORREF updColor = kDim;
     std::wstring modNotice;
     std::vector<SaveSpot> spots;  // the save folders found, for the Saves page
     std::vector<Gdiplus::Bitmap*> previews;  // one per store item, scaled to its card; null until fetched
@@ -118,6 +126,13 @@ DWORD WINAPI HostRelThread(LPVOID) {
     const HostSource* src = SourceOf(kHosts[g_dl.host].id);
     auto* rel = new HostRelease(src ? LatestHostRelease(*src) : HostRelease{});
     PostMessageW(g_ui.wnd, WM_APP_HOSTREL, 0, reinterpret_cast<LPARAM>(rel));
+    return 0;
+}
+DWORD WINAPI HostCheckThread(LPVOID host) {
+    const int h = static_cast<int>(reinterpret_cast<INT_PTR>(host));
+    const HostSource* src = SourceOf(kHosts[h].id);
+    auto* rel = new HostRelease(src ? LatestHostRelease(*src) : HostRelease{});
+    PostMessageW(g_ui.wnd, WM_APP_HOSTCHECK, static_cast<WPARAM>(h), reinterpret_cast<LPARAM>(rel));
     return 0;
 }
 DWORD WINAPI HostGetThread(LPVOID) {
@@ -297,6 +312,237 @@ std::wstring HostExePath(int h) {
     return v;
 }
 std::wstring CurrentHostExe() { return ResolveLarp(HostExePath(g_ui.host)); }
+
+// ------------------------------------------------------------------ installed versions of a host
+// The builds of a host on this PC: the ones Download unpacked into %LOCALAPPDATA%\Chiev VI\hosts\<host>\<version>,
+// and every program the player picked for it in Settings (their own source builds), remembered in [host builds].
+// Nothing here goes online.
+struct HostBuild {
+    std::wstring exe, label, version;  // version: the numbers found in its name, empty if none
+};
+std::vector<HostBuild> g_builds;  // the builds listed in Settings for the host shown there
+std::wstring VersionIn(const std::wstring& name) {
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        if (!iswdigit(name[i]) || (i && iswalnum(name[i - 1]) && name[i - 1] != L'v' && name[i - 1] != L'V')) continue;
+        std::size_t e = i;
+        while (e < name.size() && (iswdigit(name[e]) || (name[e] == L'.' && e + 1 < name.size() && iswdigit(name[e + 1])))) ++e;
+        if (name.substr(i, e - i).find(L'.') != std::wstring::npos) return name.substr(i, e - i);
+        i = e;
+    }
+    return {};
+}
+// The folder that names a build: the first one above the program that is not target, release, bin and the like.
+std::wstring BuildName(const std::wstring& exe) {
+    std::wstring d = Parent(exe);
+    for (int i = 0; i < 6 && !d.empty(); ++i, d = Parent(d)) {
+        const std::wstring n = Lower(Leaf(d));
+        if (n != L"release" && n != L"debug" && n != L"target" && n != L"bin" && n != L"x64" && !n.empty()) return Leaf(d);
+    }
+    return Leaf(exe);
+}
+void RememberHostBuild(const std::wstring& host, const std::wstring& exe) {
+    if (exe.empty()) return;
+    std::vector<std::wstring> v = Split(IniGet(L"host builds", host.c_str()), L'|');
+    for (const auto& x : v)
+        if (Lower(x) == Lower(exe)) return;
+    v.push_back(exe);
+    IniSet(L"host builds", host.c_str(), JoinList(v, L'|'));
+}
+std::vector<std::wstring> NearbyBuilds(int h);
+void SetUpdNote(const std::wstring& t, COLORREF c);
+std::vector<HostBuild> HostBuilds(int h) {
+    std::vector<HostBuild> out;
+    auto add = [&](const std::wstring& exe, const std::wstring& label, const std::wstring& version) {
+        for (const auto& b : out)
+            if (Lower(b.exe) == Lower(exe)) return;
+        out.push_back({exe, label, version});
+    };
+    if (const HostSource* src = SourceOf(kHosts[h].id)) {
+        const std::wstring root = Join(Join(KnownFolder(FOLDERID_LocalAppData), L"Chiev VI\\hosts"), src->id);
+        for (const auto& dir : SubDirs(root))
+            if (const std::wstring exe = FindExe(dir, Split(src->exes, L';')); !exe.empty())
+                add(exe, Leaf(dir) + L"  (downloaded)", VersionIn(Leaf(dir)));
+    }
+    std::vector<std::wstring> picked = Split(IniGet(L"host builds", kHosts[h].id), L'|');
+    picked.push_back(HostExePath(h));
+    for (const auto& p : picked)
+        if (const std::wstring exe = ResolveLarp(p); !exe.empty()) add(exe, BuildName(exe) + L"  (your build)", VersionIn(BuildName(exe)));
+    for (const auto& exe : NearbyBuilds(h)) add(exe, BuildName(exe) + L"  (your build)", VersionIn(BuildName(exe)));
+    std::stable_sort(out.begin(), out.end(), [](const HostBuild& a, const HostBuild& b) {
+        if (a.version.empty() != b.version.empty()) return !a.version.empty();
+        return !a.version.empty() && NewerVersion(Narrow(a.version), Narrow(b.version));
+    });
+    return out;
+}
+// Folders beside the builds already known whose name says which host they are (larp-1.2.4, vodka-0.5.5, neo-run),
+// so every version kept side by side shows up without picking each one.
+bool NameIsHost(const std::wstring& id, std::wstring n) {
+    n = Lower(n);
+    const bool neo = n.find(L"neo") != std::wstring::npos, amd = n.find(L"amd") != std::wstring::npos;
+    if (id == L"larp") return n.rfind(L"larp", 0) == 0 && !neo && !amd;
+    if (id == L"neo") return neo;
+    if (id == L"vodka") return n.rfind(L"vodka", 0) == 0;
+    if (id == L"larpamd") return n.find(L"larp-amd") != std::wstring::npos || n.find(L"larpamd") != std::wstring::npos;
+    if (id == L"minixs") return n.find(L"minixs") != std::wstring::npos;
+    if (id == L"bogdy") return n.find(L"victory") != std::wstring::npos || n.find(L"bogdy") != std::wstring::npos;
+    return false;
+}
+std::vector<std::wstring> NearbyBuilds(int h) {
+    std::vector<std::wstring> roots, out;
+    const HostSource* src = SourceOf(kHosts[h].id);
+    if (!src) return out;
+    for (int i = 0; i < kHostCount; ++i) {
+        std::vector<std::wstring> known = Split(IniGet(L"host builds", kHosts[i].id), L'|');
+        known.push_back(HostExe(kHosts[i].id));
+        for (const auto& k : known) {
+            const std::wstring exe = ResolveLarp(k);
+            if (exe.empty()) continue;
+            std::wstring d = Parent(exe);
+            while (!d.empty() && Lower(Leaf(d)) != Lower(BuildName(exe))) d = Parent(d);
+            const std::wstring root = Parent(d);
+            if (root.empty()) continue;
+            bool have = false;
+            for (const auto& r : roots) have = have || Lower(r) == Lower(root);
+            if (!have) roots.push_back(root);
+        }
+    }
+    const std::vector<std::wstring> names = Split(src->exes, L';');
+    for (const auto& root : roots)
+        for (const auto& dir : SubDirs(root)) {
+            if (!NameIsHost(kHosts[h].id, Leaf(dir))) continue;
+            std::wstring exe = FindExe(Join(dir, L"target\\release"), names, 0);
+            if (exe.empty()) exe = FindExe(dir, names, 3);
+            if (!exe.empty() && Lower(exe).find(L"\\deps\\") == std::wstring::npos) out.push_back(exe);
+        }
+    return out;
+}
+// The Play page's Version menu: the builds of the selected host, then Get (when a check found a newer release) and
+// Check for updates.
+std::vector<int> g_verActions;  // per item: a build index, -1 get the newer release, -2 check for updates
+std::wstring ShortBuild(const HostBuild& b) {
+    const std::size_t at = b.label.find(L"  (");
+    std::wstring n = b.label.substr(0, at);
+    if (b.label.find(L"(downloaded)") != std::wstring::npos) n = std::wstring(kHosts[g_ui.host].badge) + L" " + n;
+    return n;
+}
+void FillVersionPicker() {
+    if (!g_ui.verPick) return;
+    const bool was = g_ui.filling;
+    g_ui.filling = true;
+    SendMessageW(g_ui.verPick, CB_RESETCONTENT, 0, 0);
+    g_verActions.clear();
+    const std::wstring cur = Lower(CurrentHostExe());
+    int pick = -1;
+    for (std::size_t i = 0; i < g_builds.size(); ++i) {
+        SendMessageW(g_ui.verPick, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(ShortBuild(g_builds[i]).c_str()));
+        g_verActions.push_back(static_cast<int>(i));
+        if (Lower(g_builds[i].exe) == cur) pick = static_cast<int>(i);
+    }
+    if (!g_ui.newer[g_ui.host].empty()) {
+        SendMessageW(g_ui.verPick, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>((L"\x2B07  Get " + Widen(g_ui.newer[g_ui.host]) + L" (new)").c_str()));
+        g_verActions.push_back(-1);
+    }
+    if (SourceOf(kHosts[g_ui.host].id)) {
+        SendMessageW(g_ui.verPick, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(g_ui.checking ? L"Checking..." : L"\x21BB  Check for updates"));
+        g_verActions.push_back(-2);
+    }
+    SendMessageW(g_ui.verPick, CB_SETCURSEL, static_cast<WPARAM>(pick), 0);
+    g_ui.filling = was;
+    InvalidateRect(GetDlgItem(g_ui.wnd, IDC_SEL + 1), nullptr, FALSE);
+}
+// The Play page's Save menu: the save folders on this PC (LarpCity, LarpCity Neo, Darner, ...). The one picked is
+// the one every build of the profile plays with (LARP_DATA_DIR), so one save works on larp, VODKA, Neo and the rest.
+std::vector<std::wstring> g_saveHomes;  // per menu item: the save home, empty for the host's own
+std::wstring SaveHomeName(const std::wstring& home) {
+    const std::wstring n = Lower(Leaf(home));
+    if (n == L"larp") return L"LarpCity";
+    if (n == L"larp-neo") return L"LarpCity Neo";
+    if (n == L"darner") return L"Darner";
+    if (n == L"vodka") return L"VODKA";
+    return Leaf(home);
+}
+void FillSavePicker() {
+    if (!g_ui.savePick) return;
+    const bool was = g_ui.filling;
+    g_ui.filling = true;
+    SendMessageW(g_ui.savePick, CB_RESETCONTENT, 0, 0);
+    g_saveHomes.clear();
+    SendMessageW(g_ui.savePick, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Host's own"));
+    g_saveHomes.push_back({});
+    int pick = 0;
+    for (const auto& home : SaveHomes(g_saveHosts)) {
+        const std::wstring sv = Join(Join(Join(home, L"data"), kGameTitle), L"saves");
+        if (!IsDir(sv)) continue;
+        const SaveSpot sp = LookAtSaves(sv);
+        if (!sp.count) continue;
+        std::wstring when = WhenText(sp.newest);  // yyyy-mm-dd hh:mm
+        if (when.size() >= 16) when = when.substr(8, 2) + L"/" + when.substr(5, 2) + L" " + when.substr(11, 5);
+        const std::wstring t = SaveHomeName(home) + L"  \x00B7  " + when;
+        if (Lower(home) == Lower(g_ui.cur.saves)) pick = static_cast<int>(g_saveHomes.size());
+        SendMessageW(g_ui.savePick, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(t.c_str()));
+        g_saveHomes.push_back(home);
+    }
+    SendMessageW(g_ui.savePick, CB_SETCURSEL, static_cast<WPARAM>(pick), 0);
+    g_ui.filling = was;
+    InvalidateRect(GetDlgItem(g_ui.wnd, IDC_SEL + 5), nullptr, FALSE);
+}
+// Asks GitHub about every host that has a version on this PC (and the one selected). Only when the player asks,
+// or at start when they switched that on in Settings.
+DWORD WINAPI HostCheckThread(LPVOID host);
+void StartUpdateCheck() {
+    if (g_ui.checking) return;
+    g_ui.checkFound.clear();
+    for (int h = 0; h < kHostCount; ++h) {
+        if (!SourceOf(kHosts[h].id)) continue;
+        if (h != g_ui.host && HostBuilds(h).empty()) continue;
+        ++g_ui.checking;
+        RunThread(HostCheckThread, reinterpret_cast<void*>(static_cast<INT_PTR>(h)));
+    }
+    if (g_ui.checking) {
+        EnableWindow(GetDlgItem(g_ui.wnd, IDC_HOSTUPD), FALSE);
+        SetUpdNote(L"Asking GitHub for the newest releases ...", kCyan);
+        PlayLog(L"Checking for new versions on GitHub ...");
+        FillVersionPicker();
+    }
+}
+// Fills the Installed versions list of the host shown in Settings and picks the one in use.
+void FillHostBuilds() {
+    if (!g_ui.hostVer) return;
+    g_builds = HostBuilds(g_ui.host);
+    const bool was = g_ui.filling;
+    g_ui.filling = true;
+    SendMessageW(g_ui.hostVer, CB_RESETCONTENT, 0, 0);
+    const std::wstring cur = Lower(CurrentHostExe());
+    int pick = -1;
+    for (std::size_t i = 0; i < g_builds.size(); ++i) {
+        SendMessageW(g_ui.hostVer, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(g_builds[i].label.c_str()));
+        if (Lower(g_builds[i].exe) == cur) pick = static_cast<int>(i);
+    }
+    if (g_builds.empty()) {
+        SendMessageW(g_ui.hostVer, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"none on this PC yet"));
+        pick = 0;
+    }
+    SendMessageW(g_ui.hostVer, CB_SETCURSEL, static_cast<WPARAM>(pick), 0);
+    EnableWindow(g_ui.hostVer, !g_builds.empty());
+    g_ui.filling = was;
+    const bool canCheck = SourceOf(kHosts[g_ui.host].id) != nullptr;
+    EnableWindow(GetDlgItem(g_ui.wnd, IDC_HOSTUPD), canCheck && !g_ui.checking);
+    if (g_ui.page == kSettings) ShowWindow(GetDlgItem(g_ui.wnd, IDC_HOSTGET), !g_ui.newer[g_ui.host].empty() && !g_dl.active ? SW_SHOW : SW_HIDE);
+    FillVersionPicker();
+}
+// The label of the build in use, for the Play page.
+std::wstring CurrentBuildLabel() {
+    const std::wstring cur = Lower(CurrentHostExe());
+    for (const auto& b : HostBuilds(g_ui.host))
+        if (Lower(b.exe) == cur) return b.label.substr(0, b.label.find(L"  ("));
+    return {};
+}
+void SetUpdNote(const std::wstring& t, COLORREF c) {
+    g_ui.updColor = c;
+    if (!g_ui.hostUpdNote) return;
+    SetWindowTextW(g_ui.hostUpdNote, t.c_str());
+    InvalidateRect(g_ui.hostUpdNote, nullptr, TRUE);
+}
 void SelectCombo(HWND cb, const std::wstring& v) {
     const LRESULT i = SendMessageW(cb, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(v.c_str()));
     if (i != CB_ERR) SendMessageW(cb, CB_SETCURSEL, static_cast<WPARAM>(i), 0);
@@ -378,13 +624,18 @@ void FillProfiles() {
 void ProfileToUi() {
     g_ui.filling = true;
     g_ui.host = HostIndex(g_ui.cur.host);
-    SelectCombo(g_ui.console, g_ui.cur.s.console == L"series-s" ? L"Xbox Series S" : L"Xbox Series X");
+    SelectCombo(g_ui.console, g_ui.cur.s.console == L"series-s" ? L"Series S" : L"Series X");
     SelectCombo(g_ui.upscale, g_ui.cur.s.upscale);
     SelectCombo(g_ui.res, g_ui.cur.s.res);
     SelectCombo(g_ui.display, g_ui.cur.s.display);
     SetWindowTextW(g_ui.pname, g_ui.cur.name.c_str());
     SetWindowTextW(g_ui.hostExe, HostExePath(g_ui.host).c_str());
     SetWindowTextW(g_ui.hostLabel, (std::wstring(L"Program of ") + kHosts[g_ui.host].label + L" (its larp.exe or vodka.exe, or its folder):").c_str());
+    FillHostBuilds();
+    FillSavePicker();
+    if (g_ui.newer[g_ui.host].empty() && !g_ui.checking)
+        SetUpdNote(SourceOf(kHosts[g_ui.host].id) ? L"Press Check for updates to ask GitHub for the newest release (only then does the launcher go online)."
+                                                  : L"This host has no GitHub releases the launcher knows of.", kDim);
     SetWindowTextW(g_ui.budget, std::to_wstring(g_ui.cur.s.budget).c_str());
     SendMessageW(g_ui.exper, BM_SETCHECK, g_ui.cur.s.experimental ? BST_CHECKED : BST_UNCHECKED, 0);
     SetWindowTextW(g_ui.extra, g_ui.cur.s.extra.c_str());
@@ -396,7 +647,7 @@ void ProfileToUi() {
 }
 void UiToProfile() {
     g_ui.cur.host = kHosts[g_ui.host].id;
-    g_ui.cur.s.console = ComboText(g_ui.console) == L"Xbox Series S" ? L"series-s" : L"series-x";
+    g_ui.cur.s.console = ComboText(g_ui.console) == L"Series S" ? L"series-s" : L"series-x";
     g_ui.cur.s.upscale = ComboText(g_ui.upscale);
     std::wstring res = ComboText(g_ui.res);
     res.erase(std::remove(res.begin(), res.end(), L' '), res.end());
@@ -425,6 +676,7 @@ void ShowPage(int p) {
     }
     if (p == kPlay) RefreshPlay();
     if (p == kSaves) RefreshSaves();
+    if (p == kSettings) FillHostBuilds();
     if (p == kSettings) SetWindowTextW(g_ui.gameNote, (L"Game folder: " + CurrentGame() + L"   (change it on the Install page)").c_str());
     RedrawWindow(g_ui.wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
@@ -438,7 +690,7 @@ void RefreshPlay() {
     const bool canGet = SourceOf(kHosts[g_ui.host].id) != nullptr;
     g_ui.hostMissing = missing;
     if (g_ui.page == kPlay) {
-        for (int k = 0; k < 4; ++k) ShowWindow(GetDlgItem(g_ui.wnd, IDC_SEL + k), missing ? SW_HIDE : SW_SHOW);
+        for (int k = 0; k < kPickers; ++k) ShowWindow(GetDlgItem(g_ui.wnd, IDC_SEL + k), missing ? SW_HIDE : SW_SHOW);
         ShowWindow(play, missing ? SW_HIDE : SW_SHOW);
         ShowWindow(GetDlgItem(g_ui.wnd, IDC_GOSETTINGS), missing ? SW_HIDE : SW_SHOW);
         ShowWindow(GetDlgItem(g_ui.wnd, IDC_DOWNLOAD), missing && canGet ? SW_SHOW : SW_HIDE);
@@ -457,7 +709,13 @@ void RefreshPlay() {
     else if (missing) { g_ui.status_ = canGet ? L"NOT ON THIS PC YET: PRESS DOWNLOAD" : L"NOT ON THIS PC YET: PRESS I HAVE IT AND PICK ITS PROGRAM"; g_ui.statusColor = kOrange; }
     else if (!IsGameDir(CurrentGame())) { g_ui.status_ = L"PICK YOUR GAME FOLDER ON THE INSTALL PAGE"; g_ui.statusColor = kCoral; }
     else if (CurrentHostExe().empty()) { g_ui.status_ = L"PICK THIS HOST'S PROGRAM IN SETTINGS"; g_ui.statusColor = kCoral; }
-    else { g_ui.status_ = L"READY TO LAUNCH"; g_ui.statusColor = kGreen; }
+    else {
+        std::wstring b = CurrentBuildLabel();
+        for (auto& c : b) c = static_cast<wchar_t>(towupper(c));
+        g_ui.status_ = b.empty() ? L"READY TO LAUNCH" : L"READY TO LAUNCH  \x00B7  " + b;
+        if (!g_ui.newer[g_ui.host].empty()) g_ui.status_ += L"  \x00B7  NEW: " + Widen(g_ui.newer[g_ui.host]) + L" (VERSION MENU)";
+        g_ui.statusColor = kGreen;
+    }
     if (g_ui.page == kPlay || g_ui.page == kMods) RedrawWindow(g_ui.wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 std::wstring ModsSummary() {
@@ -1063,10 +1321,13 @@ void Paint(HDC screen) {
                         : std::wstring(L"Get it from its author, then press I HAVE IT and pick its program."),
                     x, Sf(458), RGB(0xC8, 0xC4, 0xD8), Sf(680), Sf(36));
             } else {
-                Say(g, dc, g_ui.tiny, L"PROFILE", x, Sf(430), kDim);
-                Say(g, dc, g_ui.tiny, L"CONSOLE", Sf(430), Sf(430), kDim);
+                Say(g, dc, g_ui.tiny, L"PROFILE", Sf(238), Sf(430), kDim);
+                Say(g, dc, g_ui.tiny, g_ui.newer[g_ui.host].empty() ? L"VERSION" : L"VERSION  \x2022 NEW", Sf(342), Sf(430),
+                    g_ui.newer[g_ui.host].empty() ? kDim : kOrange);
+                Say(g, dc, g_ui.tiny, L"CONSOLE", Sf(496), Sf(430), kDim);
                 Say(g, dc, g_ui.tiny, L"UPSCALER", Sf(600), Sf(430), kDim);
-                Say(g, dc, g_ui.tiny, L"RESOLUTION", Sf(770), Sf(430), kDim);
+                Say(g, dc, g_ui.tiny, L"RESOLUTION", Sf(714), Sf(430), kDim);
+                Say(g, dc, g_ui.tiny, L"SAVE", Sf(818), Sf(430), kDim);
             }
             Gdiplus::SolidBrush halo(Gc(g_ui.statusColor, 60));
             g.FillEllipse(&halo, x - Sf(3), Sf(559), Sf(14), Sf(14));
@@ -1075,7 +1336,7 @@ void Paint(HDC screen) {
             Say(g, dc, g_ui.tiny, g_ui.status_, x + Sf(16), Sf(559), g_ui.statusColor);
             const std::wstring last = IniGet(L"stats", L"last");
             if (!last.empty()) Say(g, dc, g_ui.font, L"Last session: " + last + L", " + IniGet(L"stats", L"last_result"), x, Sf(580), kDim);
-            Card(g, dc, Wf - Sf(240), Sf(70), Sf(220), Sf(118), L"WHAT'S NEW", L"Chiev VI " CHIEV_VERSION_W, kWhatsNew);
+            Card(g, dc, Wf - Sf(240), Sf(70), Sf(220), Sf(118), L"WHAT'S NEW", L"Chiev Launcher " CHIEV_VERSION_W, kWhatsNew);
             Card(g, dc, Wf - Sf(240), Sf(198), Sf(220), Sf(118), L"YOUR SETUP", std::wstring(g_ui.cur.s.res) + L"  \x00B7  " + g_ui.cur.s.upscale,
                  std::wstring(g_ui.cur.s.console == L"series-s" ? L"Series S" : L"Series X") + L" profile, " + std::to_wstring(g_ui.cur.s.budget) +
                      L" MB textures, " + g_ui.cur.s.display + L".");
@@ -1117,15 +1378,16 @@ void Backdrop(HWND child, HDC dc, const RECT& r) {
 // ------------------------------------------------------------------ pickers
 // The Play page's choices are glass buttons that open a dark menu; the combo boxes behind them stay hidden and
 // hold the values, so the rest of the launcher reads them as before.
-constexpr int kPickers = 4;
 HWND PickerCombo(int k) {
-    HWND c[kPickers] = {g_ui.profile, g_ui.console, g_ui.upscale, g_ui.res};
+    HWND c[kPickers] = {g_ui.profile, g_ui.verPick, g_ui.console, g_ui.upscale, g_ui.res, g_ui.savePick};
     return k >= 0 && k < kPickers ? c[k] : nullptr;
 }
 std::vector<std::wstring> g_menuItems;
 std::wstring g_menuCurrent;
 int g_menuWidth = 0;
 void OpenPicker(int k) {
+    if (k == 1) FillVersionPicker();
+    if (k == 5) FillSavePicker();
     HWND cb = PickerCombo(k), btn = GetDlgItem(g_ui.wnd, IDC_SEL + k);
     g_menuItems.clear();
     const LRESULT n = SendMessageW(cb, CB_GETCOUNT, 0, 0);
@@ -1140,6 +1402,7 @@ void OpenPicker(int k) {
     RECT r;
     GetWindowRect(btn, &r);
     g_menuWidth = r.right - r.left;
+    if (k == 1 || k == 5) g_menuWidth = std::max<int>(g_menuWidth, g_ui.S(300));  // long names: wide enough to read
     HMENU m = CreatePopupMenu();
     MENUINFO mi{sizeof(mi)};
     mi.fMask = MIM_BACKGROUND;
@@ -1151,6 +1414,37 @@ void OpenPicker(int k) {
     DestroyMenu(m);
     if (pick <= 0 || pick > static_cast<int>(g_menuItems.size())) return;
     const std::wstring v = g_menuItems[static_cast<std::size_t>(pick - 1)];
+    if (k == 1) {
+        const std::size_t i = static_cast<std::size_t>(pick - 1);
+        const int a = i < g_verActions.size() ? g_verActions[i] : -3;
+        if (a >= 0 && static_cast<std::size_t>(a) < g_builds.size()) {
+            const HostBuild b = g_builds[static_cast<std::size_t>(a)];
+            SetHostExe(kHosts[g_ui.host].id, b.exe);
+            RememberHostBuild(kHosts[g_ui.host].id, b.exe);
+            PlayLog(std::wstring(kHosts[g_ui.host].label) + L" now starts " + ShortBuild(b) + L": " + b.exe);
+            ProfileToUi();
+        } else if (a == -1) {
+            SendMessageW(g_ui.wnd, WM_COMMAND, MAKEWPARAM(IDC_HOSTGET, BN_CLICKED), 0);
+        } else if (a == -2) {
+            StartUpdateCheck();
+        }
+        FillVersionPicker();
+        RedrawWindow(g_ui.wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        return;
+    }
+    if (k == 5) {
+        const std::size_t i = static_cast<std::size_t>(pick - 1);
+        if (i < g_saveHomes.size()) {
+            g_ui.cur.saves = g_saveHomes[i];
+            SaveProfile(g_ui.cur);
+            PlayLog(g_ui.cur.saves.empty() ? std::wstring(L"Each build plays with its own saves.")
+                                           : L"Every build of profile " + g_ui.cur.name + L" now plays with the " + SaveHomeName(g_ui.cur.saves) +
+                                                 L" save (" + Join(g_ui.cur.saves, L"data") + L"). Takes effect at the next PLAY.");
+        }
+        FillSavePicker();
+        RedrawWindow(g_ui.wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        return;
+    }
     g_ui.filling = true;
     SendMessageW(cb, CB_SETCURSEL, static_cast<WPARAM>(pick - 1), 0);
     g_ui.filling = false;
@@ -1159,7 +1453,7 @@ void OpenPicker(int k) {
         IniSet(L"launcher", L"last", g_ui.cur.name);
         ProfileToUi();
     } else {
-        if (k == 3) {
+        if (k == 4) {
             g_ui.filling = true;
             SetWindowTextW(cb, v.c_str());
             g_ui.filling = false;
@@ -1282,10 +1576,10 @@ void DrawButton(const DRAWITEMSTRUCT* d) {
             g.DrawLine(&chev, cx, cy + Sf(3), cx + Sf(5), cy - Sf(2));
             const std::wstring v = ComboText(PickerCombo(id - IDC_SEL));
             lstrcpynW(t, v.c_str(), 160);
-            tr.left += g_ui.S(14);
-            tr.right -= g_ui.S(34);
+            tr.left += g_ui.S(10);
+            tr.right -= g_ui.S(28);
             align = DT_LEFT;
-            font = g_ui.bold;
+            font = g_ui.font;
             color = kText;
         } else if (nav) {
             const bool sel = id == IDC_LOGBAR ? g_ui.page == kLog : g_ui.page == id - IDC_NAV;
@@ -1316,6 +1610,10 @@ void DrawButton(const DRAWITEMSTRUCT* d) {
             Gdiplus::SolidBrush white(Gc(RGB(255, 255, 255)));
             g.DrawString(kHosts[i].badge, -1, &bf, Gdiplus::RectF(bx, by, s, s), &center, &white);
             const bool set = !ResolveLarp(HostExePath(i)).empty();
+            if (!g_ui.newer[i].empty()) {  // a newer release was found: an orange dot at the right end
+                Gdiplus::SolidBrush nd(Gc(kOrange));
+                g.FillEllipse(&nd, x + w - Sf(18), y + h / 2 - Sf(4), Sf(8), Sf(8));
+            }
             tr.left = static_cast<LONG>(bx + s + Sf(10));
             align = DT_LEFT;
             font = sel ? g_ui.bold : g_ui.font;
@@ -1369,17 +1667,19 @@ void BuildPages() {
     g_page = kPlay;
     g_ui.profile = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 240, 448, 180, 300, IDC_PROFILE);
     g_ui.console = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 430, 448, 160, 200, IDC_CONSOLE);
-    for (const wchar_t* c : {L"Xbox Series X", L"Xbox Series S"}) SendMessageW(g_ui.console, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(c));
+    for (const wchar_t* c : {L"Series X", L"Series S"}) SendMessageW(g_ui.console, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(c));
+    g_ui.verPick = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 340, 448, 150, 300, IDC_VERPICK);
+    g_ui.savePick = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 816, 448, 110, 300, IDC_SAVEPICK);
     g_ui.upscale = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 600, 448, 160, 200, IDC_UPSCALE);
     for (const wchar_t* c : kUpscales) SendMessageW(g_ui.upscale, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(c));
     g_ui.res = Make(L"COMBOBOX", L"", CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP, 770, 448, 150, 300, IDC_RES);
     for (const wchar_t* c : kResolutions) SendMessageW(g_ui.res, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(c));
-    for (HWND cb : {g_ui.profile, g_ui.console, g_ui.upscale, g_ui.res}) {
+    for (HWND cb : {g_ui.profile, g_ui.verPick, g_ui.console, g_ui.upscale, g_ui.res, g_ui.savePick}) {
         g_ui.pages[kPlay].erase(std::remove(g_ui.pages[kPlay].begin(), g_ui.pages[kPlay].end(), cb), g_ui.pages[kPlay].end());
         ShowWindow(cb, SW_HIDE);
     }
     {
-        const int px[kPickers] = {240, 430, 600, 770}, pw[kPickers] = {180, 160, 160, 150};
+        const int px[kPickers] = {236, 340, 494, 598, 712, 816}, pw[kPickers] = {100, 150, 100, 110, 100, 110};
         for (int k = 0; k < kPickers; ++k) Make(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, px[k], 446, pw[k], 38, IDC_SEL + k);
     }
     Make(L"BUTTON", L"\x2B07  DOWNLOAD", BS_PUSHBUTTON | WS_TABSTOP, 240, 496, 200, 48, IDC_DOWNLOAD);
@@ -1409,21 +1709,27 @@ void BuildPages() {
     g_ui.hostLabel = Make(L"STATIC", L"", 0, 240, 172, 840, 20, IDC_HOSTLABEL, 0, g_ui.bold);
     g_ui.hostExe = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 240, 194, 640, 26, IDC_HOSTEXE, WS_EX_CLIENTEDGE);
     Make(L"BUTTON", L"Pick...", BS_PUSHBUTTON | WS_TABSTOP, 890, 193, 100, 28, IDC_HOSTPICK);
-    Make(L"STATIC", L"Display mode:", 0, 240, 240, 200, 20, -1, 0, g_ui.bold);
-    g_ui.display = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 240, 262, 200, 200, IDC_DISPLAY);
+    Make(L"STATIC", L"Installed:", 0, 240, 238, 80, 20, -1, 0, g_ui.bold);
+    g_ui.hostVer = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 320, 234, 360, 300, IDC_HOSTVER);
+    Make(L"BUTTON", L"Check for updates", BS_PUSHBUTTON | WS_TABSTOP, 690, 233, 170, 28, IDC_HOSTUPD);
+    Make(L"BUTTON", L"\x2B07  Get it", BS_PUSHBUTTON | WS_TABSTOP, 870, 233, 120, 28, IDC_HOSTGET);
+    g_ui.hostUpdNote = Make(L"STATIC", L"", SS_ENDELLIPSIS, 240, 266, 520, 20, IDC_HOSTUPDNOTE);
+    Make(L"BUTTON", L"Check for new versions when the launcher opens", BS_AUTOCHECKBOX | WS_TABSTOP, 770, 264, 330, 24, IDC_AUTOCHECK);
+    Make(L"STATIC", L"Display mode:", 0, 240, 296, 200, 20, -1, 0, g_ui.bold);
+    g_ui.display = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 240, 318, 200, 200, IDC_DISPLAY);
     for (const wchar_t* c : kDisplays) SendMessageW(g_ui.display, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(c));
-    Make(L"STATIC", L"Texture streaming budget:", 0, 240, 306, 300, 20, -1, 0, g_ui.bold);
-    g_ui.budget = Make(L"EDIT", L"", ES_NUMBER | WS_TABSTOP, 240, 328, 90, 26, IDC_BUDGET, WS_EX_CLIENTEDGE);
-    g_ui.budgetNote = Make(L"STATIC", L"", 0, 340, 332, 740, 20, IDC_BUDGETNOTE);
+    Make(L"STATIC", L"Texture streaming budget:", 0, 240, 362, 300, 20, -1, 0, g_ui.bold);
+    g_ui.budget = Make(L"EDIT", L"", ES_NUMBER | WS_TABSTOP, 240, 384, 90, 26, IDC_BUDGET, WS_EX_CLIENTEDGE);
+    g_ui.budgetNote = Make(L"STATIC", L"", 0, 340, 388, 740, 20, IDC_BUDGETNOTE);
     g_ui.exper = Make(L"BUTTON", L"Turn on Chiev VI's test features (Become someone, item spawns): they can crash the game",
-                      BS_AUTOCHECKBOX | WS_TABSTOP, 240, 368, 760, 24, IDC_EXPER);
-    Make(L"STATIC", L"More host settings (NAME=value; NAME=value):", 0, 240, 404, 400, 20, -1, 0, g_ui.bold);
-    g_ui.extra = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 240, 426, 750, 26, IDC_EXTRA, WS_EX_CLIENTEDGE);
-    Make(L"STATIC", L"Picture behind the Play page (any picture on your PC; nothing is shared):", 0, 240, 470, 700, 20, -1, 0, g_ui.bold);
-    g_ui.bgPath = Make(L"EDIT", L"", ES_AUTOHSCROLL | ES_READONLY | WS_TABSTOP, 240, 492, 540, 26, IDC_BGPATH, WS_EX_CLIENTEDGE);
-    Make(L"BUTTON", L"Pick...", BS_PUSHBUTTON | WS_TABSTOP, 790, 491, 100, 28, IDC_BGPICK);
-    Make(L"BUTTON", L"Clear", BS_PUSHBUTTON | WS_TABSTOP, 900, 491, 90, 28, IDC_BGCLEAR);
-    g_ui.gameNote = Make(L"STATIC", L"", SS_PATHELLIPSIS, 240, 540, 840, 20, IDC_GAMENOTE);
+                      BS_AUTOCHECKBOX | WS_TABSTOP, 240, 424, 760, 24, IDC_EXPER);
+    Make(L"STATIC", L"More host settings (NAME=value; NAME=value):", 0, 240, 460, 400, 20, -1, 0, g_ui.bold);
+    g_ui.extra = Make(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 240, 482, 750, 26, IDC_EXTRA, WS_EX_CLIENTEDGE);
+    Make(L"STATIC", L"Picture behind the Play page (any picture on your PC; nothing is shared):", 0, 240, 526, 700, 20, -1, 0, g_ui.bold);
+    g_ui.bgPath = Make(L"EDIT", L"", ES_AUTOHSCROLL | ES_READONLY | WS_TABSTOP, 240, 548, 540, 26, IDC_BGPATH, WS_EX_CLIENTEDGE);
+    Make(L"BUTTON", L"Pick...", BS_PUSHBUTTON | WS_TABSTOP, 790, 547, 100, 28, IDC_BGPICK);
+    Make(L"BUTTON", L"Clear", BS_PUSHBUTTON | WS_TABSTOP, 900, 547, 90, 28, IDC_BGCLEAR);
+    g_ui.gameNote = Make(L"STATIC", L"", SS_PATHELLIPSIS, 240, 596, 840, 20, IDC_GAMENOTE);
 
     // SAVES
     g_page = kSaves;
@@ -1511,6 +1817,10 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         PlayLog(L"Chiev VI launcher " CHIEV_VERSION_W L" ready. It only goes online when you press Download, Install or Check for updates.");
         ShowPage(g_ui.updated ? kInstall : kPlay);
         PostMessageW(wnd, WM_APP_SEARCH, 0, 0);
+        if (IniGet(L"launcher", L"check_at_start") == L"1") {
+            SendMessageW(GetDlgItem(wnd, IDC_AUTOCHECK), BM_SETCHECK, BST_CHECKED, 0);
+            StartUpdateCheck();
+        }
         return 0;
     }
     case WM_ERASEBKGND:
@@ -1736,14 +2046,56 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kDlTimer && g_ui.page == kPlay) RefreshPlay();
         if (wp == kDlTimer && g_ui.page == kStore && g_job.item >= 0) RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
         return 0;
+    case WM_APP_HOSTCHECK: {
+        std::unique_ptr<HostRelease> rel(reinterpret_cast<HostRelease*>(lp));
+        const int h = static_cast<int>(wp);
+        if (g_ui.checking > 0) --g_ui.checking;
+        const std::wstring label = kHosts[h].label;
+        if (rel->tag.empty()) {
+            PlayLog(L"Could not check " + label + L": " + (rel->error.empty() ? std::wstring(L"no answer") : rel->error));
+        } else {
+            // The newest installed version whose number is known; builds with no number in their name can't be compared.
+            std::string best;
+            for (const auto& bd : HostBuilds(h))
+                if (!bd.version.empty() && (best.empty() || NewerVersion(Narrow(bd.version), best))) best = Narrow(bd.version);
+            g_ui.newer[h].clear();
+            if ((best.empty() || NewerVersion(rel->tag, best)) && !rel->url.empty()) {
+                g_ui.newer[h] = rel->tag;
+                g_ui.checkFound.push_back(label + L" " + Widen(rel->tag) + (best.empty() ? L"" : L" (you have " + Widen(best) + L")"));
+            }
+            if (h == g_ui.host)
+                SetUpdNote(g_ui.newer[h].empty() ? L"Up to date: " + Widen(rel->tag) + L" is the newest " + label + L" release." + (best.empty() ? L"" : L" You have " + Widen(best) + L".")
+                                                 : label + L" " + Widen(rel->tag) + L" is out" + (best.empty() ? L"" : L" (newest here: " + Widen(best) + L")") + L". Press Get it, or pick it in the Version menu on the Play page.",
+                           g_ui.newer[h].empty() ? kGreen : kOrange);
+        }
+        if (!g_ui.checking) {
+            EnableWindow(GetDlgItem(wnd, IDC_HOSTUPD), TRUE);
+            if (g_ui.checkFound.empty()) PlayLog(L"Everything is up to date.");
+            else {
+                PlayLog(L"New versions: " + JoinList(g_ui.checkFound, L',') + L". Pick them in the Version menu.");
+                MessageBoxW(wnd, (L"New versions are out:\n\n" + JoinList(g_ui.checkFound, L'\n') + L"\n\nPick a host, then Get it from the Version menu on the Play page.").c_str(),
+                            kTitle, MB_OK | MB_ICONINFORMATION);
+            }
+            FillHostBuilds();
+        }
+        FillVersionPicker();
+        for (int i = 0; i < kHostCount; ++i) InvalidateRect(GetDlgItem(wnd, IDC_HOSTBTN + i), nullptr, FALSE);
+        RefreshPlay();
+        return 0;
+    }
     case WM_APP_HOSTDONE: {
         std::unique_ptr<HostDone> done(reinterpret_cast<HostDone*>(lp));
         KillTimer(wnd, kDlTimer);
         g_dl.active = false;
         const HostKind& h = kHosts[g_dl.host];
-        if (done->exe.empty()) PlayLog(std::wstring(L"Download of ") + h.label + L" stopped: " + done->error);
+        if (done->exe.empty()) {
+            PlayLog(std::wstring(L"Download of ") + h.label + L" stopped: " + done->error);
+            if (g_dl.host == g_ui.host) SetUpdNote(L"Download stopped: " + done->error, kCoral);
+        }
         else {
             SetHostExe(h.id, done->exe);
+            g_ui.newer[g_dl.host].clear();
+            if (g_dl.host == g_ui.host) SetUpdNote(std::wstring(h.label) + L" " + Widen(g_dl.rel.tag) + L" is installed and picked. Your other versions stay in the list.", kGreen);
             PlayLog(std::wstring(h.label) + L" " + Widen(g_dl.rel.tag) + L" is ready: " + done->exe);
             const std::wstring game = CurrentGame();
             if (IsGameDir(game)) {
@@ -1853,6 +2205,7 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         else if (c == g_ui.budgetNote) col = g_ui.budgetOver ? kCoral : kDim;
         else if (c == g_ui.saveMsg) col = g_ui.saveOk ? kCyan : kCoral;
         else if (c == g_ui.gameNote) col = kDim;
+        else if (c == g_ui.hostUpdNote) col = g_ui.updColor;
         SetTextColor(dc, col);
         return reinterpret_cast<LRESULT>(g_ui.glassBrush ? g_ui.glassBrush : g_ui.bgBrush);
     }
@@ -1895,7 +2248,7 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (id == IDC_HAVEIT) {
             ShowPage(kSettings);
             SetFocus(g_ui.hostExe);
-        } else if (id == IDC_DOWNLOAD) {
+        } else if (id == IDC_DOWNLOAD || id == IDC_HOSTGET) {
             if (!g_dl.active) {
                 g_dl.active = true;
                 g_dl.host = g_ui.host;
@@ -1903,7 +2256,26 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
                 g_dl.rel = HostRelease{};
                 PlayLog(std::wstring(L"Asking GitHub for the latest ") + kHosts[g_ui.host].label + L" release ...");
                 RunThread(HostRelThread, nullptr);
+                ShowWindow(GetDlgItem(wnd, IDC_HOSTGET), SW_HIDE);
+                if (id == IDC_HOSTGET) SetUpdNote(L"Downloading: the log bar at the bottom shows how far it is.", kCyan);
                 RefreshPlay();
+            }
+        } else if (id == IDC_HOSTUPD) {
+            StartUpdateCheck();
+        } else if (id == IDC_AUTOCHECK && code == BN_CLICKED) {
+            IniSet(L"launcher", L"check_at_start", SendMessageW(GetDlgItem(wnd, IDC_AUTOCHECK), BM_GETCHECK, 0, 0) == BST_CHECKED ? L"1" : L"0");
+        } else if (id == IDC_HOSTVER && code == CBN_SELCHANGE && !g_ui.filling) {
+            const LRESULT i = SendMessageW(g_ui.hostVer, CB_GETCURSEL, 0, 0);
+            if (i >= 0 && static_cast<std::size_t>(i) < g_builds.size()) {
+                const HostBuild b = g_builds[static_cast<std::size_t>(i)];
+                SetHostExe(kHosts[g_ui.host].id, b.exe);
+                g_ui.filling = true;
+                SetWindowTextW(g_ui.hostExe, b.exe.c_str());
+                g_ui.filling = false;
+                PlayLog(std::wstring(kHosts[g_ui.host].label) + L" now starts " + b.label.substr(0, b.label.find(L"  (")) + L": " + b.exe);
+                RefreshMods();
+                RefreshPlay();
+                InvalidateRect(GetDlgItem(wnd, IDC_HOSTBTN + g_ui.host), nullptr, FALSE);
             }
         } else if (id == IDC_STOP) {
             if (g_ui.run.proc && MessageBoxW(wnd, L"Close the game now? Anything not saved in the game is lost.", kTitle, MB_YESNO | MB_ICONWARNING) == IDYES)
@@ -1933,6 +2305,10 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             SaveCurrent();
         } else if (id == IDC_HOSTEXE && code == EN_CHANGE && !g_ui.filling) {
             SetHostExe(kHosts[g_ui.host].id, Text(g_ui.hostExe));
+            if (const std::wstring exe = ResolveLarp(Text(g_ui.hostExe)); !exe.empty()) {
+                RememberHostBuild(kHosts[g_ui.host].id, exe);
+                FillHostBuilds();
+            }
             RefreshMods();
             RefreshPlay();
             InvalidateRect(GetDlgItem(wnd, IDC_HOSTBTN + g_ui.host), nullptr, FALSE);
