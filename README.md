@@ -1,5 +1,7 @@
 # Chiev Launcher
 
+**Website:** [chiev.chiefos.fun](https://chiev.chiefos.fun): browse and share mods, download the launcher and the mod menu.
+
 A free, open-source launcher for GTA VI PC builds (larp and the builds based on it). One window for your hosts, your mods and your saves.
 
 > The Chiev VI **mod menu** is a separate project: [Lechefdev/chiev-vi](https://github.com/Lechefdev/chiev-vi). The launcher works without it, and the menu works without the launcher.
