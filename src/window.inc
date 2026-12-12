@@ -15,7 +15,7 @@ enum : int {
     IDC_PLAYLOG = 300,
     IDC_DOWNLOAD = 330, IDC_HAVEIT,
     IDC_HOSTVER = 340, IDC_HOSTUPD, IDC_HOSTGET, IDC_HOSTUPDNOTE, IDC_VERPICK, IDC_SAVEPICK, IDC_AUTOCHECK,
-    IDC_LANG = 350,
+    IDC_LANG = 350, IDC_KEYS,
     IDC_SEL = 320,  // + picker (profile, version, console, upscaler, resolution, save)
 };
 #include "store.inc"
@@ -2024,6 +2024,7 @@ void BuildPages() {
     Make(L"BUTTON", L"Tell me about new versions (launcher, menu, hosts)", BS_AUTOCHECKBOX | WS_TABSTOP, 770, 264, 330, 24, IDC_AUTOCHECK);
     Make(L"STATIC", L"Display mode:", 0, 240, 296, 200, 20, -1, 0, g_ui.bold);
     g_ui.display = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 240, 318, 200, 200, IDC_DISPLAY);
+    Make(L"BUTTON", L"\x2328  Change keys (mouse and keyboard)...", BS_PUSHBUTTON | WS_TABSTOP, 470, 314, 300, 30, IDC_KEYS);
     Make(L"STATIC", L"Texture streaming budget:", 0, 240, 362, 300, 20, -1, 0, g_ui.bold);
     g_ui.budget = Make(L"EDIT", L"", ES_NUMBER | WS_TABSTOP, 240, 384, 90, 26, IDC_BUDGET, WS_EX_CLIENTEDGE);
     g_ui.budgetNote = Make(L"STATIC", L"", 0, 340, 388, 740, 20, IDC_BUDGETNOTE);
@@ -2085,6 +2086,7 @@ void BuildPages() {
     LayoutNav();
 }
 
+#include "keys.inc"
 LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
@@ -2752,6 +2754,8 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             IniSet(L"launcher", L"picture", L"");
             SetWindowTextW(g_ui.bgPath, L"");
             LoadPicture();
+        } else if (id == IDC_KEYS) {
+            OpenKeys();
         } else if (id == IDC_MREFRESH) {
             RefreshMods();
         } else if (id == IDC_MALLON) {
