@@ -26,7 +26,7 @@ No game files, pictures or footage are in this repository or its releases. You n
 
 ## Privacy
 
-No tracking and no telemetry. The launcher only goes online when you press Download, Install, Update or Check for updates, and then only to GitHub (and to the mods' own pages for the Store's pictures).
+No tracking and no telemetry. The launcher goes online to ask GitHub for new versions when it opens and every 6 hours (switch that off in Settings), and when you press Download, Install, Update or Check for updates: only to GitHub, nuget.org for Microsoft's D3D12 runtime, and the mods' own pages for the Store's pictures.
 
 ## Download
 
