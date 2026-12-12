@@ -15,7 +15,7 @@ enum : int {
     IDC_PLAYLOG = 300,
     IDC_DOWNLOAD = 330, IDC_HAVEIT,
     IDC_HOSTVER = 340, IDC_HOSTUPD, IDC_HOSTGET, IDC_HOSTUPDNOTE, IDC_VERPICK, IDC_SAVEPICK, IDC_AUTOCHECK,
-    IDC_LANG = 350, IDC_KEYS, IDC_PREP, IDC_AUTOUPD,
+    IDC_LANG = 350, IDC_KEYS, IDC_PREP, IDC_AUTOUPD, IDC_HDR, IDC_PAPER, IDC_NITS,
     IDC_SEL = 320,  // + picker (profile, version, console, upscaler, resolution, save)
 };
 #include "store.inc"
@@ -79,7 +79,7 @@ struct Fetch {
 struct Ui {
     HWND wnd = nullptr, game = nullptr, status = nullptr, larp = nullptr, larpStatus = nullptr, log = nullptr;
     HWND profile = nullptr, console = nullptr, upscale = nullptr, res = nullptr, modList = nullptr, pname = nullptr, hostExe = nullptr,
-         display = nullptr, budget = nullptr, budgetNote = nullptr, exper = nullptr, extra = nullptr, bgPath = nullptr, gameNote = nullptr,
+         display = nullptr, budget = nullptr, budgetNote = nullptr, exper = nullptr, extra = nullptr, hdr = nullptr, paper = nullptr, nits = nullptr, bgPath = nullptr, gameNote = nullptr,
          hostLabel = nullptr, saveList = nullptr, backups = nullptr, saveMsg = nullptr, playLog = nullptr, hostVer = nullptr,
          hostUpdNote = nullptr, verPick = nullptr, savePick = nullptr, langPick = nullptr;
     HFONT font = nullptr, bold = nullptr, big = nullptr, title = nullptr, nav = nullptr, tiny = nullptr, huge = nullptr;
@@ -744,6 +744,11 @@ void ProfileToUi() {
                                                   : T(L"This host has no GitHub releases the launcher knows of."), kDim);
     SetWindowTextW(g_ui.budget, std::to_wstring(g_ui.cur.s.budget).c_str());
     SendMessageW(g_ui.exper, BM_SETCHECK, g_ui.cur.s.experimental ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(g_ui.hdr, BM_SETCHECK, g_ui.cur.s.hdr ? BST_CHECKED : BST_UNCHECKED, 0);
+    SetWindowTextW(g_ui.paper, std::to_wstring(g_ui.cur.s.paperWhite).c_str());
+    SetWindowTextW(g_ui.nits, g_ui.cur.s.maxNits ? std::to_wstring(g_ui.cur.s.maxNits).c_str() : L"");
+    EnableWindow(g_ui.paper, g_ui.cur.s.hdr);
+    EnableWindow(g_ui.nits, g_ui.cur.s.hdr);
     SetWindowTextW(g_ui.extra, g_ui.cur.s.extra.c_str());
     g_ui.filling = false;
     UpdateBudgetNote();
@@ -762,6 +767,9 @@ void UiToProfile() {
     const int b = _wtoi(RawText(g_ui.budget).c_str());
     if (b >= 512) g_ui.cur.s.budget = b;
     g_ui.cur.s.experimental = SendMessageW(g_ui.exper, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    g_ui.cur.s.hdr = SendMessageW(g_ui.hdr, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    if (const int pw = _wtoi(RawText(g_ui.paper).c_str()); pw >= 80 && pw <= 500) g_ui.cur.s.paperWhite = pw;
+    g_ui.cur.s.maxNits = std::max(0, _wtoi(RawText(g_ui.nits).c_str()));
     g_ui.cur.s.extra = RawText(g_ui.extra);
 }
 void SaveCurrent() {
@@ -2099,6 +2107,11 @@ void BuildPages() {
     Make(L"STATIC", L"Display mode:", 0, 240, 296, 200, 20, -1, 0, g_ui.bold);
     g_ui.display = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 240, 318, 200, 200, IDC_DISPLAY);
     Make(L"BUTTON", L"\x2328  Change keys (mouse and keyboard)...", BS_PUSHBUTTON | WS_TABSTOP, 470, 314, 300, 30, IDC_KEYS);
+    g_ui.hdr = Make(L"BUTTON", L"HDR10", BS_AUTOCHECKBOX | WS_TABSTOP, 792, 318, 74, 24, IDC_HDR);
+    Make(L"STATIC", L"Text nits", 0, 870, 321, 62, 20, -1);
+    g_ui.paper = Make(L"EDIT", L"150", ES_NUMBER | WS_TABSTOP, 932, 318, 46, 24, IDC_PAPER, WS_EX_CLIENTEDGE);
+    Make(L"STATIC", L"Peak", 0, 986, 321, 38, 20, -1);
+    g_ui.nits = Make(L"EDIT", L"", ES_NUMBER | WS_TABSTOP, 1024, 318, 56, 24, IDC_NITS, WS_EX_CLIENTEDGE);
     Make(L"STATIC", L"Texture streaming budget:", 0, 240, 362, 300, 20, -1, 0, g_ui.bold);
     g_ui.budget = Make(L"EDIT", L"", ES_NUMBER | WS_TABSTOP, 240, 384, 90, 26, IDC_BUDGET, WS_EX_CLIENTEDGE);
     g_ui.budgetNote = Make(L"STATIC", L"", 0, 340, 388, 740, 20, IDC_BUDGETNOTE);
@@ -2821,6 +2834,12 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (id == IDC_BUDGET) UpdateBudgetNote();
             SaveCurrent();
         } else if (id == IDC_EXPER && code == BN_CLICKED) {
+            SaveCurrent();
+        } else if (id == IDC_HDR && code == BN_CLICKED) {
+            SaveCurrent();
+            EnableWindow(g_ui.paper, g_ui.cur.s.hdr);
+            EnableWindow(g_ui.nits, g_ui.cur.s.hdr);
+        } else if ((id == IDC_PAPER || id == IDC_NITS) && code == EN_CHANGE && !g_ui.filling) {
             SaveCurrent();
         } else if (id == IDC_HOSTEXE && code == EN_CHANGE && !g_ui.filling) {
             SetHostExe(kHosts[g_ui.host].id, Text(g_ui.hostExe));

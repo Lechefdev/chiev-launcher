@@ -10,6 +10,8 @@ struct LaunchSettings {
     std::wstring res = L"1920x1080", display = L"borderless", upscale = L"balanced", console = L"series-x";
     int budget = 3200;
     bool experimental = false;
+    bool hdr = false;    // HDR10 output (needs Windows HDR on for the screen)
+    int paperWhite = 150, maxNits = 0;  // nits: menus and text on HDR (80..500); the brightest the game draws (0: the screen's own)
     std::wstring extra;  // KEY=VALUE; KEY=VALUE
 };
 struct Profile {
@@ -108,6 +110,9 @@ Profile LoadProfile(const std::wstring& name) {
     if (p.s.budget < 512) p.s.budget = 3200;
     p.s.experimental = IniGet(sec, L"experimental", L"0") == L"1";
     p.s.extra = IniGet(sec, L"extra");
+    p.s.hdr = IniGet(sec, L"hdr", L"0") == L"1";
+    p.s.paperWhite = std::clamp(_wtoi(IniGet(sec, L"hdr_paper_white", L"150").c_str()), 80, 500);
+    p.s.maxNits = std::max(0, _wtoi(IniGet(sec, L"hdr_max_nits", L"0").c_str()));
     p.off = Split(Lower(IniGet(sec, L"off")), L'|');
     p.saves = IniGet(sec, L"saves");
     return p;
@@ -122,6 +127,9 @@ void SaveProfile(const Profile& p) {
     IniSet(sec, L"stream_budget", std::to_wstring(p.s.budget));
     IniSet(sec, L"experimental", p.s.experimental ? L"1" : L"0");
     IniSet(sec, L"extra", p.s.extra);
+    IniSet(sec, L"hdr", p.s.hdr ? L"1" : L"0");
+    IniSet(sec, L"hdr_paper_white", std::to_wstring(p.s.paperWhite));
+    IniSet(sec, L"hdr_max_nits", std::to_wstring(p.s.maxNits));
     IniSet(sec, L"off", JoinList(p.off, L'|'));
     IniSet(sec, L"saves", p.saves);
     std::vector<std::wstring> names = ProfileNames();
@@ -308,6 +316,10 @@ void SetGameEnv(const Profile& p, const std::wstring& hostExe, const std::wstrin
     // The save the player picked: every larp-based build reads its data (saves, settings) from LARP_DATA_DIR.
     static const std::wstring dataDirBefore = Env(L"LARP_DATA_DIR");
     set(L"LARP_DATA_DIR", p.saves.empty() ? dataDirBefore : Join(p.saves, L"data"));
+    // HDR10 (larp and VODKA hdr.rs): off says nothing, so the host's own choice stays.
+    set(L"LARP_HDR", p.s.hdr ? L"1" : L"");
+    set(L"LARP_HDR_PAPER_WHITE", p.s.hdr ? std::to_wstring(p.s.paperWhite) : L"");
+    set(L"LARP_HDR_MAX_NITS", p.s.hdr && p.s.maxNits > 0 ? std::to_wstring(p.s.maxNits) : L"");
     set(L"SHVI_EXPERIMENTAL_ITEM", p.s.experimental ? L"1" : L"");
     set(L"SHVI_EXPERIMENTAL_BECOME", p.s.experimental ? L"1" : L"");
     for (const auto& kv : Split(p.s.extra, L';')) {
