@@ -1329,3 +1329,19 @@ int CarryMods(const std::vector<std::pair<std::wstring, std::wstring>>& files, s
     }
     return n;
 }
+
+// The Chiev VI menu version in the game: what the last Install put in (the menu's files carry no number). Before 1.0.4
+// that wasn't kept: then the newest menu kept in %LOCALAPPDATA%\Chiev VI\menu, which Install took.
+std::wstring InstalledMenu() {
+    std::wstring v = IniGet(L"menu", L"installed");
+    if (!v.empty()) return v;
+    auto kept = SubDirs(Join(KnownFolder(FOLDERID_LocalAppData), L"Chiev VI\\menu"));
+    std::sort(kept.begin(), kept.end(), [](const std::wstring& a, const std::wstring& b) { return NewerVersion(Narrow(Leaf(a)), Narrow(Leaf(b))); });
+    for (const auto& d : kept)
+        if (IsFile(Join(d, L"Chiev-VI-Setup.exe"))) return Leaf(d);
+    return {};
+}
+// After an Install that worked: the menu version it put in.
+void RememberMenu() {
+    if (!g_menuVersion.empty()) IniSet(L"menu", L"installed", g_menuVersion);
+}

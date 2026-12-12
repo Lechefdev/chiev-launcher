@@ -1024,6 +1024,13 @@ int RunHeadless(int argc, wchar_t** argv) {
         const std::wstring why = missing ? FetchAgility(v, folder) : L"";
         ok = why.empty();
         Headless::Sink(ok ? Kind::Ok : Kind::Error, !missing ? L"nothing to do" : ok ? L"fetched" : why, &h);
+    } else if (action == L"update-status") {  // what the launcher's check at start finds
+        const Release l = LatestRelease();
+        const HostRelease m = LatestModRelease("Lechefdev/chiev-vi", "chiev-vi-setup|.exe||");
+        Headless::Sink(Kind::Info, L"launcher: have " CHIEV_VERSION_W L", latest " + Widen(l.version) + (l.newer ? L" (newer)" : L"") + (l.error.empty() ? L"" : L" error: " + l.error), &h);
+        Headless::Sink(Kind::Info, L"menu: have " + InstalledMenu() + L", latest " + Widen(m.tag) + (m.error.empty() ? L"" : L" error: " + m.error) +
+                                       (m.error.empty() && NewerVersion(m.tag, Narrow(InstalledMenu())) ? L" (newer)" : L""), &h);
+        ok = true;
     } else if (action == L"carry-mods") {  // copies the mods of the host --mod EXE into the host --larp EXE (what the popup's Yes does)
         const auto files = ModsToCarry(mod, ResolveLarp(larp));
         for (const auto& f : files) Headless::Sink(Kind::Info, L"  " + f.first + L" -> " + f.second, &h);

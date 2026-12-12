@@ -33,6 +33,7 @@ constexpr UINT WM_APP_PREVIEW = WM_APP + 7;  // wParam: store item whose preview
 constexpr UINT WM_APP_MODREL = WM_APP + 8;   // lParam: HostRelease* (a store mod's latest release)
 constexpr UINT WM_APP_MODDONE = WM_APP + 9;  // lParam: ModDone*
 constexpr UINT WM_APP_HOSTCHECK = WM_APP + 10;  // wParam: host index, lParam: HostRelease* (Check for updates)
+constexpr UINT WM_APP_APPCHECK = WM_APP + 12;  // lParam: AppCheck* (the launcher's and the menu's newest releases)
 constexpr UINT WM_APP_AGILITY = WM_APP + 11;   // lParam: std::wstring* (empty: Microsoft's D3D12 runtime is in)
 struct ModDone {
     std::vector<std::wstring> placed;
@@ -45,6 +46,7 @@ struct StoreJob {
     std::atomic<std::size_t> got{0};
 } g_job;
 constexpr UINT_PTR kDlTimer = 1;
+constexpr UINT_PTR kUpdTimer = 2;  // the check for new versions again, every 6 hours while the launcher is open
 struct HostDone {
     std::wstring exe, error, agility;  // agility: why Microsoft's D3D12 runtime couldn't be put in
     bool fetchedAgility = false;
@@ -62,7 +64,7 @@ constexpr COLORREF kBlack = RGB(0x08, 0x07, 0x0E), kBg = RGB(0x12, 0x0E, 0x1C), 
                    kLine = RGB(0x3A, 0x2E, 0x55), kText = RGB(0xEE, 0xEC, 0xF8), kDim = RGB(0x9A, 0x94, 0xB0), kPink = RGB(0xFF, 0x2D, 0x95),
                    kOrange = RGB(0xFF, 0x9F, 0x43), kCoral = RGB(0xFF, 0x5E, 0x6E), kCyan = RGB(0x2D, 0xE2, 0xD6), kGreen = RGB(0x3D, 0xDC, 0x84);
 constexpr COLORREF kHostColor[] = {kPink, kOrange, kCyan, RGB(0x1E, 0x96, 0xFF), RGB(0x9B, 0x5C, 0xFF), kGreen};
-constexpr wchar_t kWhatsNew[] = L"A new host version asks to bring your mods along. VODKA 0.6 picked here no longer crashes at start (D3D12 runtime).";
+constexpr wchar_t kWhatsNew[] = L"Tells you when a new launcher or menu is out. A new host version asks to bring your mods. VODKA 0.6 picked here starts again.";
 
 struct Fetch {
     Release rel;
@@ -512,7 +514,21 @@ void FillSavePicker() {
 // Asks GitHub about every host that has a version on this PC (and the one selected). Only when the player asks,
 // or at start when they switched that on in Settings.
 DWORD WINAPI HostCheckThread(LPVOID host);
+struct AppCheck {
+    Release launcher;
+    HostRelease menu;
+};
+DWORD WINAPI AppCheckThread(LPVOID) {
+    auto* c = new AppCheck{LatestRelease(), LatestModRelease("Lechefdev/chiev-vi", "chiev-vi-setup|.exe||")};
+    PostMessageW(g_ui.wnd, WM_APP_APPCHECK, 0, reinterpret_cast<LPARAM>(c));
+    return 0;
+}
+bool g_appChecking = false;
 void StartUpdateCheck() {
+    if (!g_appChecking) {
+        g_appChecking = true;
+        RunThread(AppCheckThread, nullptr);
+    }
     if (g_ui.checking) return;
     g_ui.checkFound.clear();
     for (int h = 0; h < kHostCount; ++h) {
@@ -1846,7 +1862,7 @@ void BuildPages() {
     Make(L"BUTTON", L"Check for updates", BS_PUSHBUTTON | WS_TABSTOP, 690, 233, 170, 28, IDC_HOSTUPD);
     Make(L"BUTTON", L"\x2B07  Get it", BS_PUSHBUTTON | WS_TABSTOP, 870, 233, 120, 28, IDC_HOSTGET);
     g_ui.hostUpdNote = Make(L"STATIC", L"", SS_ENDELLIPSIS, 240, 266, 520, 20, IDC_HOSTUPDNOTE);
-    Make(L"BUTTON", L"Check for new versions when the launcher opens", BS_AUTOCHECKBOX | WS_TABSTOP, 770, 264, 330, 24, IDC_AUTOCHECK);
+    Make(L"BUTTON", L"Tell me about new versions (launcher, menu, hosts)", BS_AUTOCHECKBOX | WS_TABSTOP, 770, 264, 330, 24, IDC_AUTOCHECK);
     Make(L"STATIC", L"Display mode:", 0, 240, 296, 200, 20, -1, 0, g_ui.bold);
     g_ui.display = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 240, 318, 200, 200, IDC_DISPLAY);
     for (const wchar_t* c : kDisplays) SendMessageW(g_ui.display, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(c));
@@ -1946,11 +1962,14 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         AppendLog(Kind::Info, L"Not working? Start the game once, come back here and press Check.", nullptr);
         if (g_ui.updated)
             AppendLog(Kind::Ok, L"Updated to Chiev VI " CHIEV_VERSION_W L". Close the game if it runs, then press Install to put this version in it.", nullptr);
-        PlayLog(L"Chiev VI launcher " CHIEV_VERSION_W L" ready. It only goes online when you press Download, Install or Check for updates.");
+        PlayLog(L"Chiev VI launcher " CHIEV_VERSION_W L" ready." + std::wstring(IniGet(L"launcher", L"check_at_start", L"1") == L"1"
+                    ? L" It asks GitHub for new versions now and every 6 hours (switch that off in Settings)."
+                    : L" It only goes online when you press Download, Install or Check for updates."));
         if (const std::wstring put = EnsureCore(g_ui.ins, InstalledVodka(), CurrentGame()); !put.empty()) PlayLog(put);  // VODKA's setup folder
         ShowPage(g_ui.updated ? kInstall : kPlay);
         PostMessageW(wnd, WM_APP_SEARCH, 0, 0);
-        if (IniGet(L"launcher", L"check_at_start") == L"1") {
+        SetTimer(wnd, kUpdTimer, 6 * 60 * 60 * 1000, nullptr);
+        if (IniGet(L"launcher", L"check_at_start", L"1") == L"1") {
             SendMessageW(GetDlgItem(wnd, IDC_AUTOCHECK), BM_SETCHECK, BST_CHECKED, 0);
             StartUpdateCheck();
         }
@@ -2201,6 +2220,10 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_TIMER:
+        if (wp == kUpdTimer) {
+            if (IniGet(L"launcher", L"check_at_start", L"1") == L"1" && !g_ui.run.proc) StartUpdateCheck();
+            return 0;
+        }
         if (wp == kDlTimer && g_ui.page == kPlay) RefreshPlay();
         if (wp == kDlTimer && g_ui.page == kStore && g_job.item >= 0) RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
         return 0;
@@ -2264,12 +2287,52 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (IsGameDir(game)) {
                 SetWindowTextW(g_ui.log, L"");
                 g_ui.ins.modmee = true;
-                if (g_ui.ins.Install(game, done->exe)) PlayLog(L"Chiev VI is in it. Press PLAY.");
+                if (g_ui.ins.Install(game, done->exe)) {
+                    RememberMenu();
+                    PlayLog(L"Chiev VI is in it. Press PLAY.");
+                }
                 else PlayLog(L"Chiev VI couldn't be put in it: the Install page says why.");
             } else PlayLog(L"Pick your game folder on the Install page, then press Install there.");
             AskCarryMods(before, done->exe, std::wstring(h.label) + L" " + Widen(g_dl.rel.tag));
         }
         ProfileToUi();
+        return 0;
+    }
+    case WM_APP_APPCHECK: {
+        std::unique_ptr<AppCheck> c(reinterpret_cast<AppCheck*>(lp));
+        g_appChecking = false;
+        // the launcher: the same question as its Check for updates button; No means not again for that version
+        if (c->launcher.error.empty() && c->launcher.newer) {
+            if (IniGet(L"launcher", L"skip") != Widen(c->launcher.version)) {
+                PlayLog(L"Chiev Launcher " + Widen(c->launcher.version) + L" is out (you have " CHIEV_VERSION_W L").");
+                IniSet(L"launcher", L"skip", Widen(c->launcher.version));  // asked once; Yes replaces this launcher anyway
+                PostMessageW(wnd, WM_APP_RELEASE, 0, reinterpret_cast<LPARAM>(new Release(c->launcher)));
+            }
+        } else if (!c->launcher.error.empty()) PlayLog(L"Could not check for a new launcher: " + c->launcher.error);
+        // the menu in the game
+        const std::wstring game = CurrentGame(), have = InstalledMenu();
+        if (c->menu.error.empty() && IsGameDir(game) && IsFile(Join(game, L"shvi\\plugins\\trainer.asi")) &&
+            (have.empty() || NewerVersion(c->menu.tag, Narrow(have))) && IniGet(L"menu", L"skip") != Widen(c->menu.tag)) {
+            const std::wstring tag = Widen(c->menu.tag);
+            PlayLog(L"Chiev VI menu " + tag + L" is out" + (have.empty() ? L"" : L" (you have " + have + L")") + L".");
+            const std::wstring q = L"Chiev VI menu " + tag + L" is out" + (have.empty() ? L"" : L" (you have " + have + L")") +
+                                   L".\n\nUpdate the menu in your game now? It's checked against the SHA-256 GitHub publishes.";
+            if (MessageBoxW(wnd, q.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) != IDYES) {
+                IniSet(L"menu", L"skip", tag);
+                PlayLog(L"Menu update skipped. The Install page's Install button puts it in whenever you want.");
+            } else if (Installer::GameRunning()) {
+                PlayLog(L"Close the game first, then press Install on the Install page to update the menu.");
+            } else {
+                HCURSOR old = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+                g_ui.ins.modmee = SendMessageW(GetDlgItem(wnd, IDC_MODMEE), BM_GETCHECK, 0, 0) == BST_CHECKED;
+                const bool ok = g_ui.ins.Install(game, CurrentHostExe());
+                SetCursor(old);
+                if (ok) {
+                    RememberMenu();
+                    PlayLog(L"Chiev VI menu " + g_menuVersion + L" is in your game. Press PLAY.");
+                } else PlayLog(L"The menu update stopped: the Install page says why.");
+            }
+        }
         return 0;
     }
     case WM_APP_AGILITY: {
@@ -2588,6 +2651,7 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             HCURSOR old = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
             g_ui.ins.modmee = SendMessageW(GetDlgItem(wnd, IDC_MODMEE), BM_GETCHECK, 0, 0) == BST_CHECKED;
             const bool ok = g_ui.ins.Install(Text(g_ui.game), Text(g_ui.larp));
+            if (ok) RememberMenu();
             SetCursor(old);
             if (ok && HostExe(L"larp").empty()) SetHostExe(L"larp", ResolveLarp(Text(g_ui.larp)));
             ProfileToUi();
