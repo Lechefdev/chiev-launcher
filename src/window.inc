@@ -718,7 +718,19 @@ void ProfileToUi() {
     g_ui.host = HostIndex(g_ui.cur.host);
     SelectCombo(g_ui.console, g_ui.cur.s.console == L"series-s" ? L"Series S" : L"Series X");
     SelectCombo(g_ui.upscale, T(g_ui.cur.s.upscale));
-    SelectCombo(g_ui.res, g_ui.cur.s.res);
+    {
+        // Items carry a shape label: pick the one whose value matches, else show the typed value.
+        LRESULT found = CB_ERR;
+        const LRESULT n = SendMessageW(g_ui.res, CB_GETCOUNT, 0, 0);
+        for (LRESULT i = 0; i < n && found == CB_ERR; ++i) {
+            wchar_t buf[96] = {};
+            if (SendMessageW(g_ui.res, CB_GETLBTEXTLEN, static_cast<WPARAM>(i), 0) < 95)
+                SendMessageW(g_ui.res, CB_GETLBTEXT, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(buf));
+            if (ResValue(buf) == g_ui.cur.s.res) found = i;
+        }
+        if (found != CB_ERR) SendMessageW(g_ui.res, CB_SETCURSEL, static_cast<WPARAM>(found), 0);
+        else SetWindowTextW(g_ui.res, g_ui.cur.s.res.c_str());
+    }
     SelectCombo(g_ui.display, T(g_ui.cur.s.display));
     SetWindowTextW(g_ui.pname, g_ui.cur.name.c_str());
     SetWindowTextW(g_ui.hostExe, HostExePath(g_ui.host).c_str());
@@ -741,7 +753,7 @@ void UiToProfile() {
     g_ui.cur.host = kHosts[g_ui.host].id;
     g_ui.cur.s.console = ComboText(g_ui.console) == L"Series S" ? L"series-s" : L"series-x";
     g_ui.cur.s.upscale = ComboValue(g_ui.upscale, kUpscales, g_ui.cur.s.upscale);
-    std::wstring res = ComboText(g_ui.res);
+    std::wstring res = ResValue(ComboText(g_ui.res));
     res.erase(std::remove(res.begin(), res.end(), L' '), res.end());
     if (!res.empty()) g_ui.cur.s.res = res;
     g_ui.cur.s.display = ComboValue(g_ui.display, kDisplays, g_ui.cur.s.display);
@@ -1632,7 +1644,8 @@ void OpenPicker(int k) {
     RECT r;
     GetWindowRect(btn, &r);
     g_menuWidth = r.right - r.left;
-    if (k == 1 || k == 5) g_menuWidth = std::max<int>(g_menuWidth, g_ui.S(300));  // long names: wide enough to read
+    if (k == 1 || k == 5) g_menuWidth = std::max<int>(g_menuWidth, g_ui.S(300));
+    if (k == 4) g_menuWidth = std::max<int>(g_menuWidth, g_ui.S(320));  // resolution: room for "21:9 ultrawide"  // long names: wide enough to read
     HMENU m = CreatePopupMenu();
     MENUINFO mi{sizeof(mi)};
     mi.fMask = MIM_BACKGROUND;
@@ -1805,7 +1818,8 @@ void DrawButton(const DRAWITEMSTRUCT* d) {
             const float cx = x + w - Sf(20), cy = y + h / 2;
             g.DrawLine(&chev, cx - Sf(5), cy - Sf(2), cx, cy + Sf(3));
             g.DrawLine(&chev, cx, cy + Sf(3), cx + Sf(5), cy - Sf(2));
-            const std::wstring v = ComboText(PickerCombo(id - IDC_SEL));
+            std::wstring v = ComboText(PickerCombo(id - IDC_SEL));
+            if (id - IDC_SEL == 4) v = ResValue(v);  // the button shows only the size; the list shows the shape
             lstrcpynW(t, v.c_str(), 160);
             tr.left += g_ui.S(10);
             tr.right -= g_ui.S(28);
@@ -1950,7 +1964,19 @@ void BuildPages() {
     g_ui.savePick = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 816, 448, 110, 300, IDC_SAVEPICK);
     g_ui.upscale = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 600, 448, 160, 200, IDC_UPSCALE);
     g_ui.res = Make(L"COMBOBOX", L"", CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP, 770, 448, 150, 300, IDC_RES);
-    for (const wchar_t* c : kResolutions) SendMessageW(g_ui.res, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(c));
+    {
+        // This screen's own size first (marked), then every choice with its shape.
+        const std::wstring mine = std::to_wstring(GetSystemMetrics(SM_CXSCREEN)) + L"x" + std::to_wstring(GetSystemMetrics(SM_CYSCREEN));
+        auto add = [](const std::wstring& r, const std::wstring& extra) {
+            std::wstring shape = T(ResShape(r));
+            if (!extra.empty()) shape = shape.empty() ? extra : shape + L", " + extra;
+            const std::wstring label = shape.empty() ? r : r + L"  \x00B7  " + shape;
+            SendMessageW(g_ui.res, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+        };
+        add(mine, T(L"this screen"));
+        for (const wchar_t* c : kResolutions)
+            if (mine != c) add(c, L"");
+    }
     for (HWND cb : {g_ui.profile, g_ui.verPick, g_ui.console, g_ui.upscale, g_ui.res, g_ui.savePick}) {
         g_ui.pages[kPlay].erase(std::remove(g_ui.pages[kPlay].begin(), g_ui.pages[kPlay].end(), cb), g_ui.pages[kPlay].end());
         ShowWindow(cb, SW_HIDE);

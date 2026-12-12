@@ -29,7 +29,27 @@ constexpr HostKind kHosts[] = {{L"larp", L"larp (LarpCity)", L"LC"},   {L"neo", 
                                {L"vodka", L"VODKA", L"VK"},             {L"larpamd", L"larp-amd", L"AMD"},
                                {L"minixs", L"MiniXS", L"XS"},
                                {L"bogdy", L"VIctory-bogdy", L"VB"},     {L"other", N(L"Another larp-based host"), L"+"}};
-constexpr const wchar_t* kResolutions[] = {L"1280x720", L"1600x900", L"1920x1080", L"2560x1080", L"2560x1440", L"3440x1440", L"3840x2160"};
+// Resolution choices, by shape. Wider than 16:9 turns on the host's built-in VI-Ultrawide (see StartGame).
+constexpr const wchar_t* kResolutions[] = {L"1280x720",  L"1600x900",  L"1920x1080", L"2560x1440", L"3840x2160",  // 16:9
+                                           L"1920x1200", L"2560x1600",                                         // 16:10
+                                           L"2560x1080", L"3440x1440", L"3840x1600", L"5120x2160",             // 21:9 ultrawide
+                                           L"3840x1080", L"5120x1440"};                                        // 32:9 super ultrawide
+// "3440x1440" -> "21:9 ultrawide": the shape shown beside each choice.
+std::wstring ResShape(const std::wstring& res) {
+    int w = 0, h = 0;
+    if (swscanf_s(res.c_str(), L"%dx%d", &w, &h) != 2 || w <= 0 || h <= 0) return L"";
+    const double r = static_cast<double>(w) / h;
+    if (r > 3.3) return N(L"32:9 super ultrawide");
+    if (r > 2.2) return N(L"21:9 ultrawide");
+    if (r > 1.7) return L"16:9";
+    if (r > 1.55) return L"16:10";
+    return L"";
+}
+// The list label ("3440x1440   21:9 ultrawide") back to the value ("3440x1440").
+std::wstring ResValue(std::wstring label) {
+    label = label.substr(0, label.find_first_of(L" \t\x00B7("));
+    return label;
+}
 constexpr const wchar_t* kDisplays[] = {N(L"borderless"), N(L"fullscreen"), N(L"windowed")};  // values in launcher.ini; shown translated
 constexpr const wchar_t* kUpscales[] = {N(L"quality"), N(L"balanced"), N(L"performance"), N(L"ultra performance")};
 constexpr const wchar_t* kConsoles[] = {L"series-x", L"series-s"};
