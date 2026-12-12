@@ -14,6 +14,7 @@ A free, open-source launcher for GTA VI PC builds (larp and the builds based on 
 - **Save:** pick which save folder the builds play with (LarpCity, LarpCity Neo, Darner...), so one save works on larp, VODKA and the rest. Nothing is copied.
 - **My mods:** every mod the host loads, grouped (mod menus, character and fun, loaders, other), each with an on/off switch. Only one mod menu can be on at a time: they share keys like F4 and draw over the game.
 - **Store:** mods listed on [PortWatch](https://portwatch-vi.xyz/mods), with their own preview pictures. **Install** takes the file from the mod's latest GitHub release, checks its SHA-256 and puts it where the host loads it. Mods that come with their own installer are unpacked and their installer is started.
+- **Remove mods:** **Remove** on an installed Store mod takes off every file its install put down; in **My Mods**, right-click a mod to remove it. Files go to the Recycle Bin, so you can get them back. Chiev VI itself is removed with Uninstall on the Install page.
 - **Saves:** finds the save folders of every build on your PC (larp, Neo, Darner, VIctory, portable builds) and sends saves from one build to another. Everything is backed up first, and any backup can be put back.
 - **Chiev VI menu (optional):** the Install page takes the menu from [chiev-vi's latest release](https://github.com/Lechefdev/chiev-vi/releases/latest), checks it, and puts it in your game.
 

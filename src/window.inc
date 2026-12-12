@@ -59,7 +59,7 @@ constexpr COLORREF kBlack = RGB(0x08, 0x07, 0x0E), kBg = RGB(0x12, 0x0E, 0x1C), 
                    kLine = RGB(0x3A, 0x2E, 0x55), kText = RGB(0xEE, 0xEC, 0xF8), kDim = RGB(0x9A, 0x94, 0xB0), kPink = RGB(0xFF, 0x2D, 0x95),
                    kOrange = RGB(0xFF, 0x9F, 0x43), kCoral = RGB(0xFF, 0x5E, 0x6E), kCyan = RGB(0x2D, 0xE2, 0xD6), kGreen = RGB(0x3D, 0xDC, 0x84);
 constexpr COLORREF kHostColor[] = {kPink, kOrange, kCyan, RGB(0x1E, 0x96, 0xFF), RGB(0x9B, 0x5C, 0xFF), kGreen};
-constexpr wchar_t kWhatsNew[] = L"Pick any version and any save on the Play page. Tells you when a host has a new version. VODKA fixes.";
+constexpr wchar_t kWhatsNew[] = L"Remove mods: REMOVE on installed Store mods, or right-click a mod in My Mods. Files go to the Recycle Bin.";
 
 struct Fetch {
     Release rel;
@@ -951,6 +951,7 @@ void PaintMods(Gdiplus::Graphics& g, HDC dc) {
         return;
     }
     if (!g_ui.modNotice.empty()) Say(g, dc, g_ui.bold, L"\x26A0  " + g_ui.modNotice, Sf(560), Sf(572), kOrange, Sf(540), Sf(40));
+    Say(g, dc, g_ui.tiny, L"CLICK: ON / OFF  \x00B7  RIGHT-CLICK: REMOVE", Sf(240), Sf(576), kDim);
     g.SetClip(Gdiplus::RectF(Sf(230), Sf(kModTop), Sf(880), Sf(kModBottom - kModTop)));
     for (const Slot& sl : ModLayout()) {
         const float x = static_cast<float>(sl.r.left), y = static_cast<float>(sl.r.top), w = static_cast<float>(sl.r.right - sl.r.left),
@@ -1071,6 +1072,9 @@ bool ShowFeature() { return g_ui.storeCat <= 0; }  // ALL and MOD MENUS
 RECT FeaturedRect() { return RECT{g_ui.S(240), g_ui.S(kStoreTop - g_ui.storeScroll), g_ui.S(1096), g_ui.S(kStoreTop - g_ui.storeScroll + kFeatureH)}; }
 RECT StoreButton(const RECT& card) {
     return RECT{card.right - g_ui.S(124), card.bottom - g_ui.S(40), card.right - g_ui.S(14), card.bottom - g_ui.S(10)};
+}
+RECT StoreRemoveButton(const RECT& card) {
+    return RECT{card.right - g_ui.S(214), card.bottom - g_ui.S(40), card.right - g_ui.S(134), card.bottom - g_ui.S(10)};
 }
 std::vector<std::pair<int, RECT>> StoreLayout(int* total = nullptr) {
     std::vector<std::pair<int, RECT>> out;
@@ -1209,7 +1213,21 @@ void PaintStore(Gdiplus::Graphics& g, HDC dc) {
         Say(g, dc, g_ui.font, it.about[0] ? it.about : L"No description yet.", x + Sf(14), y + bh + Sf(26), RGB(0xC8, 0xC4, 0xD8), w - Sf(28), Sf(38));
         Say(g, dc, g_ui.tiny, L"ITS PAGE  \x2197", x + Sf(14), y + h - Sf(28), col);
         const std::wstring inst = StoreInstalled(i);
-        if (!inst.empty()) Say(g, dc, g_ui.tiny, L"\x2713 INSTALLED " + inst, x + Sf(100), y + h - Sf(28), kGreen);
+        if (!inst.empty()) Say(g, dc, g_ui.tiny, L"\x2713 " + inst, x + Sf(100), y + h - Sf(28), kGreen, Sf(100), Sf(16));
+        if (!inst.empty() && g_job.item != i) {
+            const RECT b = StoreRemoveButton(r);
+            const float bx = static_cast<float>(b.left), by = static_cast<float>(b.top), bw = static_cast<float>(b.right - b.left), bhh = static_cast<float>(b.bottom - b.top);
+            Gdiplus::GraphicsPath bp;
+            Rounded(bp, bx, by, bw, bhh, Sf(8));
+            Gdiplus::Pen edge(Gc(kCoral, 200), Sf(1));
+            g.DrawPath(&edge, &bp);
+            Gdiplus::Font f(dc, g_ui.tiny);
+            Gdiplus::StringFormat center;
+            center.SetAlignment(Gdiplus::StringAlignmentCenter);
+            center.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+            Gdiplus::SolidBrush t(Gc(kCoral));
+            g.DrawString(L"REMOVE", -1, &f, Gdiplus::RectF(bx, by, bw, bhh), &center, &t);
+        }
         if (it.asset[0]) {
             const RECT b = StoreButton(r);
             const float bx = static_cast<float>(b.left), by = static_cast<float>(b.top), bw = static_cast<float>(b.right - b.left), bhh = static_cast<float>(b.bottom - b.top);
@@ -1241,6 +1259,65 @@ void PaintStore(Gdiplus::Graphics& g, HDC dc) {
     g.ResetClip();
     Say(g, dc, g_ui.tiny, L"FROM PORTWATCH-VI.XYZ  \x00B7  " + std::to_wstring(std::size(kStoreItems)) + L" MODS  \x00B7  INSTALLS INTO " + kHosts[g_ui.host].label,
         Sf(560), Sf(76), kDim);
+}
+// ------------------------------------------------------------------ removing mods
+// The store item a mod file came from (its install list holds the file), -1: none.
+int StoreItemOf(const std::wstring& path) {
+    const std::wstring exe = CurrentHostExe();
+    for (int i = 0; i < static_cast<int>(std::size(kStoreItems)); ++i) {
+        if (StoreInstalled(i).empty()) continue;
+        for (const auto& f : StoreFiles(g_ui.ins, exe, kStoreItems[i].name))
+            if (Lower(f) == Lower(path)) return i;
+    }
+    return -1;
+}
+void AskRemoveStoreMod(int i) {
+    const StoreItem& it = kStoreItems[i];
+    if (Installer::GameRunning()) {
+        MessageBoxW(g_ui.wnd, L"Close the game first: its mods are in use while it runs.", kTitle, MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    const std::wstring exe = CurrentHostExe();
+    const auto files = StoreFiles(g_ui.ins, exe, it.name);
+    std::wstring ask = std::wstring(L"Remove ") + it.name + L"?\n\n";
+    if (files.empty()) ask += L"None of its files are on this PC any more: Chiev VI just forgets it.";
+    else {
+        ask += L"These go to the Recycle Bin (you can get them back from there):\n";
+        for (std::size_t k = 0; k < files.size() && k < 10; ++k) ask += L"\n  " + files[k];
+        if (files.size() > 10) ask += L"\n  ... and " + std::to_wstring(files.size() - 10) + L" more";
+    }
+    if (MessageBoxW(g_ui.wnd, ask.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+    int removed = 0;
+    std::wstring err;
+    if (RemoveStoreMod(g_ui.ins, exe, it.name, &removed, &err))
+        g_ui.modNotice = std::wstring(it.name) + L" is removed (" + std::to_wstring(removed) + (removed == 1 ? L" item" : L" items") + L" in the Recycle Bin).";
+    else g_ui.modNotice = std::wstring(L"Can't remove ") + it.name + L": " + err;
+    PlayLog(g_ui.modNotice);
+    RefreshMods();
+    RedrawWindow(g_ui.wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+void AskRemoveMod(const Mod& m) {
+    if (IsChievOwn(m.path)) {
+        MessageBoxW(g_ui.wnd, L"This is Chiev VI itself. To take it off, use Uninstall on the Install page.", kTitle, MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    if (const int i = StoreItemOf(m.path); i >= 0) {  // a store mod: all its files go together
+        AskRemoveStoreMod(i);
+        return;
+    }
+    if (Installer::GameRunning()) {
+        MessageBoxW(g_ui.wnd, L"Close the game first: its mods are in use while it runs.", kTitle, MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    const std::wstring ask = L"Remove " + m.name + L"?\n\n" + m.path + L"\n\ngoes to the Recycle Bin (you can get it back from there). "
+                             L"Files the mod keeps beside it (settings, data folders) stay.";
+    if (MessageBoxW(g_ui.wnd, ask.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+    std::wstring err;
+    const std::wstring name = m.name;
+    g_ui.modNotice = RemoveModFile(m.path, &err) ? name + L" is removed (in the Recycle Bin)." : L"Can't remove " + name + L": " + err;
+    PlayLog(g_ui.modNotice);
+    RefreshMods();
+    RedrawWindow(g_ui.wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 void Paint(HDC screen) {
     RECT rc;
@@ -1852,6 +1929,25 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     }
+    case WM_RBUTTONUP: {
+        const POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+        if (g_ui.page != kMods || pt.y < g_ui.S(kModTop) || pt.y >= g_ui.S(kModBottom)) return 0;
+        for (const Slot& sl : ModLayout())
+            if (sl.mod >= 0 && PtInRect(&sl.r, pt)) {
+                const Mod m = g_ui.mods[static_cast<std::size_t>(sl.mod)];
+                HMENU menu = CreatePopupMenu();
+                AppendMenuW(menu, MF_STRING, 1, (L"Remove " + m.name + L"...").c_str());
+                AppendMenuW(menu, MF_STRING, 2, L"Open its folder");
+                POINT sp = pt;
+                ClientToScreen(wnd, &sp);
+                const int pick = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, sp.x, sp.y, 0, wnd, nullptr);
+                DestroyMenu(menu);
+                if (pick == 1) AskRemoveMod(m);
+                else if (pick == 2) ShellExecuteW(wnd, L"explore", m.where.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                break;
+            }
+        return 0;
+    }
     case WM_LBUTTONDOWN: {
         const POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
         const auto redraw = [&] { RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW); };
@@ -1891,7 +1987,11 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
                 for (const auto& [i, r] : StoreLayout()) {
                     if (!PtInRect(&r, pt)) continue;
                     const StoreItem& it = kStoreItems[i];
-                    const RECT btn = StoreButton(r);
+                    const RECT btn = StoreButton(r), rem = StoreRemoveButton(r);
+                    if (!StoreInstalled(i).empty() && g_job.item != i && PtInRect(&rem, pt)) {
+                        AskRemoveStoreMod(i);
+                        return 0;
+                    }
                     if (!PtInRect(&btn, pt) || !it.asset[0]) {
                         ShellExecuteW(wnd, L"open", it.url, nullptr, nullptr, SW_SHOWNORMAL);
                         return 0;
@@ -2001,10 +2101,12 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (d->placed.empty()) g_ui.modNotice = std::wstring(L"Can't install ") + it.name + L": " + d->error;
         else if (!d->open.empty()) {
             IniSet(L"store", it.name, Widen(g_job.rel.tag));
+            SaveStoreList(it.name, {IsDir(d->open) ? d->open : Parent(d->open)});
             g_ui.modNotice = std::wstring(it.name) + L" " + Widen(g_job.rel.tag) + L" is in " + (IsDir(d->open) ? d->open : Parent(d->open)) + L".";
             ShellExecuteW(wnd, L"open", d->open.c_str(), nullptr, IsDir(d->open) ? nullptr : Parent(d->open).c_str(), SW_SHOWNORMAL);
         } else {
             IniSet(L"store", it.name, Widen(g_job.rel.tag));
+            SaveStoreList(it.name, d->placed);
             g_ui.modNotice = std::wstring(it.name) + L" " + Widen(g_job.rel.tag) + L" is installed (" + std::to_wstring(d->placed.size()) + L" files).";
             RefreshMods();
             if (it.cat == 0)  // the new menu stays on, the others go off

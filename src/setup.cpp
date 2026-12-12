@@ -945,7 +945,7 @@ struct Headless {
     }
 };
 int RunHeadless(int argc, wchar_t** argv) {
-    std::wstring action = L"install", game, larp, lad, logPath, outPath;
+    std::wstring action = L"install", game, larp, lad, logPath, outPath, mod;
     bool force = false, modmee = false;
     for (int i = 1; i < argc; ++i) {
         const std::wstring a = argv[i];
@@ -959,6 +959,7 @@ int RunHeadless(int argc, wchar_t** argv) {
         else if (a == L"--modmee") modmee = true;
         else if (a == L"--out") outPath = next();
         else if (a == L"--config") g_configOverride = next();
+        else if (a == L"--mod") mod = next();
     }
     AttachConsole(ATTACH_PARENT_PROCESS);
     Headless h;
@@ -1004,6 +1005,16 @@ int RunHeadless(int argc, wchar_t** argv) {
         for (const Mod& m : FindMods(ins, ResolveLarp(larp), game.empty() ? ins.KnownGame() : game))
             Headless::Sink(Kind::Info, std::wstring(m.on ? L"on   " : L"off  ") + m.kind + L"  " + m.path, &h);
         ok = true;
+    } else if (action == L"store-files" || action == L"store-remove") {
+        // The files a Store install of --mod NAME put down for the host; store-remove sends them to the Recycle Bin.
+        for (const auto& f : StoreFiles(ins, ResolveLarp(larp), mod)) Headless::Sink(Kind::Info, L"  " + f, &h);
+        ok = true;
+        if (action == L"store-remove") {
+            int n = 0;
+            std::wstring err;
+            ok = RemoveStoreMod(ins, ResolveLarp(larp), mod, &n, &err);
+            Headless::Sink(ok ? Kind::Ok : Kind::Error, ok ? L"removed " + std::to_wstring(n) : err, &h);
+        }
     } else if (action == L"uninstall") ok = ins.Uninstall(game, larp);
     else if (action == L"check") ok = ins.Check(game.empty() ? ins.KnownGame() : game, larp);
     else ok = ins.Install(game, larp);

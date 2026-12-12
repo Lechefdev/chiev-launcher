@@ -940,6 +940,152 @@ std::vector<std::wstring> InstallStoreMod(const Installer& ins, const std::wstri
     return {};
 }
 
+// ------------------------------------------------------------------ Store removals
+// Each install writes the files it put down to %LOCALAPPDATA%\Chiev VI\store\installed\<mod>.txt. For a mod installed
+// before that list existed (launcher 1.0.1), the list is worked out from the copy kept in store\dl\<mod>: a file of the
+// same name and size where the install puts files. Remove sends the files to the Recycle Bin.
+std::wstring StoreSafe(const std::wstring& id) {
+    std::wstring safe = id;
+    for (auto& c : safe)
+        if (!iswalnum(c)) c = L'_';
+    return safe;
+}
+std::wstring StoreRoot() { return Join(KnownFolder(FOLDERID_LocalAppData), L"Chiev VI\\store"); }
+std::wstring StoreListFile(const std::wstring& id) { return Join(Join(StoreRoot(), L"installed"), StoreSafe(id) + L".txt"); }
+void SaveStoreList(const std::wstring& id, const std::vector<std::wstring>& placed) {
+    std::string text;
+    for (const auto& f : placed) text += Narrow(f) + "\n";
+    MakeDirs(Parent(StoreListFile(id)));
+    WriteAll(StoreListFile(id), text.data(), text.size());
+}
+bool IsChievOwn(const std::wstring& path) {
+    const std::wstring l = Lower(Leaf(path));
+    return l == L"shvi_core.dll" || l == L"trainer.asi" || l == L"vise_core.dll";
+}
+long long FileSize(const std::wstring& p) {
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &a)) return -1;
+    return (static_cast<long long>(a.nFileSizeHigh) << 32) | a.nFileSizeLow;
+}
+void AllFiles(const std::wstring& dir, std::vector<std::wstring>& out) {
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(Join(dir, L"*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        const std::wstring n = fd.cFileName;
+        if (n == L"." || n == L"..") continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) AllFiles(Join(dir, n), out);
+        else out.push_back(Join(dir, n));
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+// The files (and app folders) a store install of `id` put on this PC that are still there.
+std::vector<std::wstring> StoreFiles(const Installer& ins, const std::wstring& hostExe, const std::wstring& id) {
+    std::vector<std::wstring> out;
+    auto add = [&](const std::wstring& p) {
+        if (IsChievOwn(p)) return;
+        for (const auto& o : out)
+            if (Lower(o) == Lower(p)) return;
+        if (IsFile(p) || IsFile(p + L".off") || IsDir(p)) out.push_back(p);
+    };
+    std::string text;
+    if (ReadAll(StoreListFile(id), text)) {
+        for (const auto& line : Split(Widen(text), L'\n')) {
+            std::wstring f = line;
+            while (!f.empty() && (f.back() == L'\r' || f.back() == L' ')) f.pop_back();
+            if (!f.empty()) add(f);
+        }
+        return out;
+    }
+    const std::wstring safe = StoreSafe(id);
+    if (const std::wstring app = Join(Join(KnownFolder(FOLDERID_LocalAppData), L"Chiev VI\\apps"), safe); IsDir(app)) add(app);
+    if (hostExe.empty()) return out;
+    const std::wstring stage = Join(Join(StoreRoot(), L"dl"), safe), bin = Parent(hostExe), plugins = Join(bin, L"plugins");
+    std::vector<std::wstring> targets = ins.ModsFolders(hostExe);
+    targets.push_back(plugins);
+    std::vector<std::wstring> kept;
+    AllFiles(stage, kept);
+    for (const auto& f : kept) {
+        const long long size = FileSize(f);
+        if (Lower(Leaf(f)) == L"xinput1_4.dll" && Lower(Leaf(Parent(f))) == L"bin") {  // Kerosene's loader
+            if (FileSize(Join(bin, L"xinput1_4.dll")) == size) add(Join(bin, L"xinput1_4.dll"));
+            continue;
+        }
+        // the file's path below the stage, tried from its whole length down to its name, in each folder installs fill
+        std::wstring rel = f.substr(stage.size() + 1);
+        for (;;) {
+            for (const auto& t : targets) {
+                const std::wstring cand = Join(t, rel);
+                if (FileSize(cand) == size || FileSize(cand + L".off") == size) add(cand);
+            }
+            const std::size_t cut = rel.find(L'\\');
+            if (cut == std::wstring::npos) break;
+            rel = rel.substr(cut + 1);
+        }
+    }
+    return out;
+}
+// Sends the files to the Recycle Bin, puts back a program's own xinput1_4.dll, drops folders the install left empty.
+bool RemoveStoreMod(const Installer& ins, const std::wstring& hostExe, const std::wstring& id, int* removed, std::wstring* err) {
+    const auto files = StoreFiles(ins, hostExe, id);
+    std::wstring list;
+    for (const auto& f : files) {
+        list += (IsFile(f + L".off") && !IsFile(f) ? f + L".off" : f) + std::wstring(1, L'\0');
+        if (IsFile(f) && IsFile(f + L".off")) list += f + L".off" + std::wstring(1, L'\0');
+    }
+    *removed = static_cast<int>(files.size());
+    if (!files.empty()) {
+        list += L'\0';
+        SHFILEOPSTRUCTW op{};
+        op.wFunc = FO_DELETE;
+        op.pFrom = list.c_str();
+        op.fFlags = FOF_ALLOWUNDO | FOF_NO_UI;
+        if (SHFileOperationW(&op) != 0 || op.fAnyOperationsAborted) {
+            *err = L"Windows could not move every file to the Recycle Bin (close the game first)";
+            return false;
+        }
+    }
+    std::vector<std::wstring> roots = hostExe.empty() ? std::vector<std::wstring>{} : ins.ModsFolders(hostExe);
+    if (!hostExe.empty()) roots.push_back(Join(Parent(hostExe), L"plugins"));
+    for (const auto& f : files) {
+        if (Lower(Leaf(f)) == L"xinput1_4.dll" && IsFile(f + L".chiev-backup") && !IsFile(f)) MoveFileW((f + L".chiev-backup").c_str(), f.c_str());
+        for (std::wstring d = Parent(f); !d.empty(); d = Parent(d)) {  // empty folders below the mods / plugins folder
+            bool below = false;
+            for (const auto& r : roots) below = below || (Lower(d).rfind(Lower(r) + L"\\", 0) == 0);
+            if (!below || !RemoveDirectoryW(d.c_str())) break;
+        }
+    }
+    DeleteFileW(StoreListFile(id).c_str());
+    const std::wstring stage = Join(Join(StoreRoot(), L"dl"), StoreSafe(id));
+    if (IsDir(stage)) {
+        std::wstring d2 = stage + std::wstring(1, L'\0');
+        SHFILEOPSTRUCTW op{};
+        op.wFunc = FO_DELETE;
+        op.pFrom = d2.c_str();
+        op.fFlags = FOF_NO_UI;
+        SHFileOperationW(&op);
+    }
+    WritePrivateProfileStringW(L"store", id.c_str(), nullptr, ConfigPath().c_str());
+    return true;
+}
+// Sends one mod file (on or off) to the Recycle Bin.
+bool RemoveModFile(const std::wstring& path, std::wstring* err) {
+    std::wstring list;
+    if (IsFile(path)) list += path + std::wstring(1, L'\0');
+    if (IsFile(path + L".off")) list += path + L".off" + std::wstring(1, L'\0');
+    if (list.empty()) return true;
+    list += L'\0';
+    SHFILEOPSTRUCTW op{};
+    op.wFunc = FO_DELETE;
+    op.pFrom = list.c_str();
+    op.fFlags = FOF_ALLOWUNDO | FOF_NO_UI;
+    if (SHFileOperationW(&op) != 0 || op.fAnyOperationsAborted) {
+        *err = L"Windows could not move it to the Recycle Bin (close the game first)";
+        return false;
+    }
+    return true;
+}
+
 // ------------------------------------------------------------------ the Chiev VI menu (its own repository)
 // Install and Update take the menu from github.com/Lechefdev/chiev-vi: its latest Chiev-VI-Setup.exe, checked against
 // the SHA-256 GitHub publishes, kept in %LOCALAPPDATA%\Chiev VI\menu\<version>, opened as data. Offline, the newest
