@@ -984,6 +984,58 @@ void Play() {
     RunThread(WaitThread, dup);
     RefreshPlay();
 }
+// After a crash: what the exit code and the host's last lines mean, in plain words, and what to try.
+struct CrashHint {
+    DWORD code;            // 0: matched by the log text instead
+    const char* logText;   // lower-case text in the host's log (or nullptr)
+    const wchar_t* what;
+    const wchar_t* fix;
+};
+constexpr CrashHint kCrashHints[] = {
+    {0, "device_removed", N(L"The graphics driver stopped the game (the card was reset or ran out of video memory)."),
+     N(L"Lower Texture streaming budget in Settings, pick a faster Upscaler, close other programs that use the graphics card, and update its driver.")},
+    {0, "device_hung", N(L"The graphics card took too long on one frame, so Windows reset it."),
+     N(L"Lower Texture streaming budget and the resolution, or pick a faster Upscaler. Press Prepare shaders before playing.")},
+    {0, "out of memory", N(L"The PC ran out of memory."),
+     N(L"Close other programs, and let Windows manage the page file size (System > About > Advanced system settings > Performance).")},
+    {0, "paging file", N(L"Windows could not give the game more memory (the page file is too small)."),
+     N(L"Let Windows manage the page file, or make it at least 32 GB, then restart the PC.")},
+    {0, "d3d12core", N(L"Microsoft's D3D12 runtime is missing next to the host."),
+     N(L"Press PLAY again: the launcher puts it in. Or download the host again from the Version menu.")},
+    {0, "panicked at", N(L"The host stopped on a problem it did not expect (a bug in the host, not in your PC)."),
+     N(L"Try the host's newest version from the Version menu. If it happens again, send the log (LOG button) to the host's makers.")},
+    {0xC0000005, nullptr, N(L"The game or a mod read memory it should not have (access violation)."),
+     N(L"Switch mods off in My Mods and try again; if it stops, switch them back on one by one to find the one.")},
+    {0xC0000409, nullptr, N(L"The game stopped itself on purpose after something went wrong (fail-fast)."),
+     N(L"Often a mod or an old host version: try with mods off, then the host's newest version.")},
+    {0xC00000FD, nullptr, N(L"The game ran out of stack (endless loop in a mod or script)."), N(L"Switch mods off in My Mods and try again.")},
+    {0xC0000017, nullptr, N(L"The PC ran out of memory."), N(L"Close other programs and let Windows manage the page file size.")},
+    {0xC000012D, nullptr, N(L"Windows could not give the game more memory (the page file is too small)."),
+     N(L"Let Windows manage the page file, or make it at least 32 GB, then restart the PC.")},
+    {0xC0000135, nullptr, N(L"A file the host needs is missing (a DLL)."),
+     N(L"Download the host again from the Version menu, and install the Microsoft Visual C++ Redistributable (x64).")},
+    {0xC000007B, nullptr, N(L"A file next to the host is for the wrong kind of Windows (32-bit instead of 64-bit)."),
+     N(L"Remove DLLs you copied next to the host by hand, or download the host again.")},
+    {0xC0000142, nullptr, N(L"A DLL could not start (often an overlay or a mod loader)."),
+     N(L"Close overlays (MSI Afterburner, Discord, Steam), switch loaders off in My Mods, and try again.")},
+    {0x887A0005, nullptr, N(L"The graphics driver stopped the game (the card was reset or ran out of video memory)."),
+     N(L"Lower Texture streaming budget in Settings, pick a faster Upscaler, and update the graphics driver.")},
+    {0x887A0006, nullptr, N(L"The graphics card took too long on one frame, so Windows reset it."),
+     N(L"Lower Texture streaming budget and the resolution, or pick a faster Upscaler.")},
+    {101, nullptr, N(L"The host stopped on a problem it did not expect (a bug in the host, not in your PC)."),
+     N(L"Try the host's newest version from the Version menu. If it happens again, send the log (LOG button) to the host's makers.")},
+    {0xE06D7363, nullptr, N(L"The game or a mod threw an error nobody caught."), N(L"Try with mods off in My Mods, then switch them back one by one.")},
+};
+const CrashHint* FindCrashHint(DWORD code, const std::vector<std::wstring>& lines) {
+    for (const CrashHint& h : kCrashHints) {
+        if (!h.logText) continue;
+        for (const auto& l : lines)
+            if (Narrow(Lower(l)).find(h.logText) != std::string::npos) return &h;
+    }
+    for (const CrashHint& h : kCrashHints)
+        if (h.code && h.code == code) return &h;
+    return nullptr;
+}
 void GameExited(DWORD code) {
     const DWORD minutes = (GetTickCount() - g_ui.run.startTick) / 60000;
     const std::wstring crash = NewCrashReport(g_ui.run.game, g_ui.run.startTime);
@@ -1004,7 +1056,12 @@ void GameExited(DWORD code) {
     IniSet(L"stats", L"last_result", result);
     PlayLog(F(L"The game %1 after %2 min.", result, std::to_wstring(minutes)));
     if (bad) {
-        for (const auto& l : LogTail(log, 10)) PlayLog(L"   " + l);
+        const auto tail = LogTail(log, 10);
+        for (const auto& l : tail) PlayLog(L"   " + l);
+        if (const CrashHint* h = FindCrashHint(code, LogTail(log, 60))) {
+            PlayLog(F(L"What it means: %1", T(h->what)));
+            PlayLog(F(L"What to try: %1", T(h->fix)));
+        }
         if (!crash.empty()) PlayLog(F(L"Chiev VI crash report: %1", crash));
     }
     RefreshPlay();
