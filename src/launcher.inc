@@ -820,6 +820,104 @@ bool Unzip(const std::wstring& file, const std::wstring& dir, std::wstring* err)
     if (code) *err = L"could not unpack " + file + L" (tar " + std::to_wstring(code) + L")";
     return code == 0;
 }
+
+// ------------------------------------------------------------------ Microsoft's D3D12 runtime a host asks for
+// A host's program can name, in two exports (D3D12SDKVersion, D3D12SDKPath), the D3D12Core.dll it runs on. With that folder
+// missing Windows makes no D3D12 device and the game stops at its first one ("D3D12SerializeVersionedRootSignature" failing).
+// VODKA 0.6's zip comes without it (its own launcher fetches it). The same file then comes from Microsoft's package on
+// nuget.org, checked against the SHA-256 VODKA pins for it. Only when a host asks for it.
+struct AgilityPin {
+    unsigned version;
+    const wchar_t* url;
+    const char* sha256;  // of build/native/bin/x64/D3D12Core.dll in the package
+};
+constexpr AgilityPin kAgility[] = {
+    {620, L"https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
+     "70A6D47D335B4A15180544C01A35B84474522A369DC582D85FE057313A3AEAA0"},
+};
+// The version the host's program asks for (0: none) and the folder it reads it from. Read from the file, nothing run.
+unsigned AgilityWanted(const std::wstring& exe, std::wstring* folder) {
+    HMODULE m = LoadLibraryExW(exe.c_str(), nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_AS_DATAFILE);
+    if (!m) return 0;
+    const auto* base = reinterpret_cast<const unsigned char*>(reinterpret_cast<ULONG_PTR>(m) & ~static_cast<ULONG_PTR>(3));
+    unsigned version = 0;
+    std::string path;
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    if (dos->e_magic == IMAGE_DOS_SIGNATURE && nt->Signature == IMAGE_NT_SIGNATURE && nt->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        const DWORD size = nt->OptionalHeader.SizeOfImage;
+        auto in = [&](ULONGLONG rva, ULONGLONG n) { return rva < size && n <= size - rva; };
+        const auto& dd = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+        if (dd.VirtualAddress && in(dd.VirtualAddress, sizeof(IMAGE_EXPORT_DIRECTORY))) {
+            const auto* ex = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + dd.VirtualAddress);
+            if (in(ex->AddressOfNames, 4ull * ex->NumberOfNames) && in(ex->AddressOfNameOrdinals, 2ull * ex->NumberOfNames) &&
+                in(ex->AddressOfFunctions, 4ull * ex->NumberOfFunctions)) {
+                const auto* names = reinterpret_cast<const DWORD*>(base + ex->AddressOfNames);
+                const auto* ords = reinterpret_cast<const WORD*>(base + ex->AddressOfNameOrdinals);
+                const auto* funcs = reinterpret_cast<const DWORD*>(base + ex->AddressOfFunctions);
+                auto find = [&](const char* want) -> DWORD {
+                    for (DWORD i = 0; i < ex->NumberOfNames; ++i) {
+                        if (!in(names[i], 1)) continue;
+                        const char* n = reinterpret_cast<const char*>(base + names[i]);
+                        if (std::string(n, strnlen(n, size - names[i])) == want && ords[i] < ex->NumberOfFunctions) return funcs[ords[i]];
+                    }
+                    return 0;
+                };
+                if (const DWORD v = find("D3D12SDKVersion"); v && in(v, 4)) version = *reinterpret_cast<const unsigned*>(base + v);
+                if (const DWORD p = find("D3D12SDKPath"); p && in(p, 8)) {
+                    const ULONGLONG at = *reinterpret_cast<const ULONGLONG*>(base + p) - nt->OptionalHeader.ImageBase;
+                    if (in(at, 1)) path.assign(reinterpret_cast<const char*>(base + at), strnlen(reinterpret_cast<const char*>(base + at), size - at));
+                }
+            }
+        }
+    }
+    FreeLibrary(m);
+    if (!version) return 0;
+    std::wstring rel = Widen(path.empty() ? ".\\D3D12\\" : path);
+    while (rel.rfind(L".\\", 0) == 0) rel = rel.substr(2);
+    while (!rel.empty() && (rel.back() == L'\\' || rel.back() == L'/')) rel.pop_back();
+    *folder = rel.find(L':') != std::wstring::npos ? rel : Join(Parent(exe), rel);
+    return version;
+}
+// True when the host asks for a D3D12Core.dll it doesn't have.
+bool AgilityMissing(const std::wstring& exe, unsigned* version, std::wstring* folder) {
+    *version = exe.empty() ? 0 : AgilityWanted(exe, folder);
+    return *version && !IsFile(Join(*folder, L"D3D12Core.dll"));
+}
+// Fetches it into the folder. Empty when done, else why not.
+std::wstring FetchAgility(unsigned version, const std::wstring& folder) {
+    const AgilityPin* pin = nullptr;
+    for (const auto& a : kAgility)
+        if (a.version == version) pin = &a;
+    if (!pin) return L"it asks for Microsoft's D3D12 runtime " + std::to_wstring(version) + L", which Chiev doesn't know yet: start it once with its own launcher";
+    std::string bytes;
+    std::wstring err;
+    const int status = HttpsGet(pin->url, bytes, 128u << 20, &err);
+    if (status != 200) return L"the download of Microsoft's D3D12 runtime stopped: " + (status ? L"nuget.org answered " + std::to_wstring(status) : err);
+    const std::wstring stage = Join(KnownFolder(FOLDERID_LocalAppData), L"Chiev VI\\store\\dl\\d3d12-" + std::to_wstring(version));
+    MakeDirs(stage);
+    const std::wstring pkg = Join(stage, L"package.zip");
+    if (const DWORD e = WriteAll(pkg, bytes.data(), bytes.size())) return L"could not write " + pkg + L": " + ErrorText(e);
+    bytes.clear();
+    if (!Unzip(pkg, stage, &err)) return err;
+    const std::wstring got = Join(stage, L"build\\native\\bin\\x64\\D3D12Core.dll");
+    std::string core;
+    std::wstring out;
+    if (!ReadAll(got, core) || Sha256Hex(core) != pin->sha256) out = L"Microsoft's D3D12 runtime doesn't match the SHA-256 VODKA pins for it: nothing was put in";
+    else {
+        MakeDirs(folder);
+        if (!CopyFileW(got.c_str(), Join(folder, L"D3D12Core.dll").c_str(), FALSE))
+            out = L"could not put D3D12Core.dll in " + folder + L": " + ErrorText(GetLastError());
+        else CopyFileW(Join(stage, L"LICENSE.txt").c_str(), Join(folder, L"LICENSE.txt").c_str(), FALSE);
+    }
+    std::wstring from = stage + std::wstring(1, L'\0');
+    SHFILEOPSTRUCTW op{};
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.c_str();
+    op.fFlags = FOF_NO_UI;
+    SHFileOperationW(&op);
+    return out;
+}
 // Puts the mod in the host. Returns the files placed (empty with *err on failure).
 // recipe "run:FILE" / "unpack": the files go in %LOCALAPPDATA%\Chiev VI\apps\<mod>; *open is then the file to start or the folder to open.
 std::vector<std::wstring> InstallStoreMod(const Installer& ins, const std::wstring& hostExe, const std::wstring& id, const HostRelease& rel,

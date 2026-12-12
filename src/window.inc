@@ -33,6 +33,7 @@ constexpr UINT WM_APP_PREVIEW = WM_APP + 7;  // wParam: store item whose preview
 constexpr UINT WM_APP_MODREL = WM_APP + 8;   // lParam: HostRelease* (a store mod's latest release)
 constexpr UINT WM_APP_MODDONE = WM_APP + 9;  // lParam: ModDone*
 constexpr UINT WM_APP_HOSTCHECK = WM_APP + 10;  // wParam: host index, lParam: HostRelease* (Check for updates)
+constexpr UINT WM_APP_AGILITY = WM_APP + 11;   // lParam: std::wstring* (empty: Microsoft's D3D12 runtime is in)
 struct ModDone {
     std::vector<std::wstring> placed;
     std::wstring error, open;
@@ -45,8 +46,10 @@ struct StoreJob {
 } g_job;
 constexpr UINT_PTR kDlTimer = 1;
 struct HostDone {
-    std::wstring exe, error;
+    std::wstring exe, error, agility;  // agility: why Microsoft's D3D12 runtime couldn't be put in
+    bool fetchedAgility = false;
 };
+bool g_agilityBusy = false;
 struct Download {
     bool active = false;
     int host = 0;
@@ -59,7 +62,7 @@ constexpr COLORREF kBlack = RGB(0x08, 0x07, 0x0E), kBg = RGB(0x12, 0x0E, 0x1C), 
                    kLine = RGB(0x3A, 0x2E, 0x55), kText = RGB(0xEE, 0xEC, 0xF8), kDim = RGB(0x9A, 0x94, 0xB0), kPink = RGB(0xFF, 0x2D, 0x95),
                    kOrange = RGB(0xFF, 0x9F, 0x43), kCoral = RGB(0xFF, 0x5E, 0x6E), kCyan = RGB(0x2D, 0xE2, 0xD6), kGreen = RGB(0x3D, 0xDC, 0x84);
 constexpr COLORREF kHostColor[] = {kPink, kOrange, kCyan, RGB(0x1E, 0x96, 0xFF), RGB(0x9B, 0x5C, 0xFF), kGreen};
-constexpr wchar_t kWhatsNew[] = L"Finds VODKA 0.6 installed by its own setup and puts Chiev VI in it, so F4 works. Remove mods from the Store or My Mods.";
+constexpr wchar_t kWhatsNew[] = L"VODKA 0.6 picked in the launcher no longer crashes at start: the launcher puts in Microsoft's D3D12 runtime it needs.";
 
 struct Fetch {
     Release rel;
@@ -135,9 +138,23 @@ DWORD WINAPI HostCheckThread(LPVOID host) {
     PostMessageW(g_ui.wnd, WM_APP_HOSTCHECK, static_cast<WPARAM>(h), reinterpret_cast<LPARAM>(rel));
     return 0;
 }
+DWORD WINAPI AgilityThread(LPVOID exe) {
+    std::unique_ptr<std::wstring> path(static_cast<std::wstring*>(exe));
+    unsigned v = 0;
+    std::wstring folder;
+    auto* res = new std::wstring(AgilityMissing(*path, &v, &folder) ? FetchAgility(v, folder) : L"");
+    PostMessageW(g_ui.wnd, WM_APP_AGILITY, 0, reinterpret_cast<LPARAM>(res));
+    return 0;
+}
 DWORD WINAPI HostGetThread(LPVOID) {
     auto* done = new HostDone;
     if (const HostSource* src = SourceOf(kHosts[g_dl.host].id)) done->exe = InstallHost(*src, g_dl.rel, &g_dl.got, &done->error);
+    unsigned v = 0;
+    std::wstring folder;
+    if (!done->exe.empty() && AgilityMissing(done->exe, &v, &folder)) {
+        done->agility = FetchAgility(v, folder);
+        done->fetchedAgility = done->agility.empty();
+    }
     PostMessageW(g_ui.wnd, WM_APP_HOSTDONE, 0, reinterpret_cast<LPARAM>(done));
     return 0;
 }
@@ -743,6 +760,19 @@ void Play() {
     if (!IsGameDir(game)) { PlayLog(L"Pick your game folder first."); ShowPage(kInstall); return; }
     const std::wstring exe = CurrentHostExe();
     if (exe.empty()) { PlayLog(std::wstring(L"Pick the program of ") + kHosts[g_ui.host].label + L" first."); ShowPage(kSettings); return; }
+    {
+        unsigned v = 0;
+        std::wstring folder;
+        if (g_agilityBusy) { PlayLog(L"Still fetching Microsoft's D3D12 runtime: PLAY in a moment."); return; }
+        if (AgilityMissing(exe, &v, &folder)) {
+            PlayLog(std::wstring(kHosts[g_ui.host].label) + L" needs Microsoft's D3D12 runtime (D3D12Core.dll) in " + folder +
+                    L", and it isn't there: without it the game stops at once. Fetching it from nuget.org ...");
+            g_agilityBusy = true;
+            if (HANDLE t = CreateThread(nullptr, 0, AgilityThread, new std::wstring(exe), 0, nullptr)) CloseHandle(t);
+            else g_agilityBusy = false;
+            return;
+        }
+    }
     if (const std::wstring put = EnsureCore(g_ui.ins, exe, game); !put.empty()) PlayLog(put);
     {
         std::vector<std::wstring> menus;
@@ -2207,6 +2237,8 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_ui.newer[g_dl.host].clear();
             if (g_dl.host == g_ui.host) SetUpdNote(std::wstring(h.label) + L" " + Widen(g_dl.rel.tag) + L" is installed and picked. Your other versions stay in the list.", kGreen);
             PlayLog(std::wstring(h.label) + L" " + Widen(g_dl.rel.tag) + L" is ready: " + done->exe);
+            if (done->fetchedAgility) PlayLog(L"Microsoft's D3D12 runtime (D3D12Core.dll), which it needs, is in it too.");
+            else if (!done->agility.empty()) PlayLog(L"It needs Microsoft's D3D12 runtime, but " + done->agility + L". PLAY tries again.");
             const std::wstring game = CurrentGame();
             if (IsGameDir(game)) {
                 SetWindowTextW(g_ui.log, L"");
@@ -2216,6 +2248,15 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             } else PlayLog(L"Pick your game folder on the Install page, then press Install there.");
         }
         ProfileToUi();
+        return 0;
+    }
+    case WM_APP_AGILITY: {
+        std::unique_ptr<std::wstring> res(reinterpret_cast<std::wstring*>(lp));
+        g_agilityBusy = false;
+        if (res->empty()) {
+            PlayLog(L"Microsoft's D3D12 runtime is in. Starting ...");
+            Play();
+        } else PlayLog(L"Couldn't start: " + *res + L".");
         return 0;
     }
     case WM_APP_EXITED:
