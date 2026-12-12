@@ -260,6 +260,13 @@ std::wstring StartGame(const Profile& p, const std::wstring& hostExe, const std:
     auto set = [](const wchar_t* k, const std::wstring& v) { SetEnvironmentVariableW(k, v.empty() ? nullptr : v.c_str()); };
     set(L"LARP_RESOLUTION", p.s.res);
     set(L"LARP_DISPLAY_MODE", p.s.display);
+    // Wider than 16:9 (2560x1080, 3440x1440, 5120x1440): turn on the host's built-in VI-Ultrawide (by outcome), or VODKA
+    // draws a 16:9 picture with black bars at the sides. 16:9 and narrower leave it off, as the hosts do by default.
+    {
+        int w = 0, h = 0;
+        const bool wide = swscanf_s(p.s.res.c_str(), L"%dx%d", &w, &h) == 2 && h > 0 && w * 9 > h * 16 + h / 4;
+        set(L"LARP_ULTRAWIDE", wide ? L"1" : L"");
+    }
     // VODKA takes the upscaler mode as a number (0.667), larp as its name.
     std::wstring scale = p.s.upscale;
     if (Lower(Leaf(hostExe)) == L"vodka.exe") {
