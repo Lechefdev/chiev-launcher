@@ -67,7 +67,7 @@ constexpr COLORREF kBlack = RGB(0x08, 0x07, 0x0E), kBg = RGB(0x12, 0x0E, 0x1C), 
                    kLine = RGB(0x3A, 0x2E, 0x55), kText = RGB(0xEE, 0xEC, 0xF8), kDim = RGB(0x9A, 0x94, 0xB0), kPink = RGB(0xFF, 0x2D, 0x95),
                    kOrange = RGB(0xFF, 0x9F, 0x43), kCoral = RGB(0xFF, 0x5E, 0x6E), kCyan = RGB(0x2D, 0xE2, 0xD6), kGreen = RGB(0x3D, 0xDC, 0x84);
 constexpr COLORREF kHostColor[] = {kPink, kOrange, kCyan, RGB(0x1E, 0x96, 0xFF), RGB(0x9B, 0x5C, 0xFF), kGreen};
-constexpr wchar_t kWhatsNew[] = L"The launcher speaks English, French, Spanish, Brazilian Portuguese, German, Turkish, Chinese and Arabic: pick yours in Settings.";
+constexpr wchar_t kWhatsNew[] = L"Change keys, Prepare shaders, HDR10, crash help and a welcome for new players. Settings can install launcher updates by itself.";
 
 struct Fetch {
     Release rel;
