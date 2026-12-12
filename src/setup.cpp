@@ -378,7 +378,6 @@ bool Resource(int id, const void** data, std::size_t* size) {
 
 // ------------------------------------------------------------------ updates (only when the user asks)
 // The launcher's own updates (the Chiev VI menu has its own repository and releases).
-constexpr wchar_t kLatestUrl[] = L"https://api.github.com/repos/Lechefdev/chiev-launcher/releases/latest";
 constexpr char kDownloadPrefix[] = "https://github.com/Lechefdev/chiev-launcher/releases/download/";
 constexpr char kSetupAsset[] = "Chiev-Launcher.exe";
 
@@ -423,6 +422,21 @@ int HttpsGet(const std::wstring& url, std::string& body, std::size_t limit, std:
     if (r) WinHttpCloseHandle(r);
     if (c) WinHttpCloseHandle(c);
     if (s) WinHttpCloseHandle(s);
+    return status;
+}
+// A repository's latest release from GitHub's API; when GitHub refuses (60 requests an hour without a sign-in, or down),
+// the copy chiev.chiefos.fun keeps of it (the same answer, the same SHA-256 digests; downloads still come from GitHub).
+int GitHubLatest(const std::string& repo, std::string& json, std::wstring* err) {
+    const int status = HttpsGet(L"https://api.github.com/repos/" + Widen(repo) + L"/releases/latest", json, 8u << 20, err);
+    if (status == 200) return status;
+    std::string copy;
+    std::wstring e2;
+    if (HttpsGet(L"https://chiev.chiefos.fun/api/v1/releases/latest?repo=" + Widen(repo), copy, 8u << 20, &e2) == 200 &&
+        copy.find("\"tag_name\"") != std::string::npos) {
+        json = std::move(copy);
+        if (err) err->clear();
+        return 200;
+    }
     return status;
 }
 
@@ -523,7 +537,7 @@ struct Release {
 Release LatestRelease() {
     Release rel;
     std::string json;
-    const int status = HttpsGet(kLatestUrl, json, 4u << 20, &rel.error);
+    const int status = GitHubLatest("Lechefdev/chiev-launcher", json, &rel.error);
     if (status != 200) {
         if (status) rel.error = status == 403 ? F(L"GitHub answered %1 (too many checks: try again in an hour)", std::to_wstring(status))
                                               : F(L"GitHub answered %1", std::to_wstring(status));

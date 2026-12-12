@@ -670,8 +670,7 @@ long long JsonNumber(const std::string& json, const char* key, std::size_t from,
 HostRelease LatestHostRelease(const HostSource& src) {
     HostRelease rel;
     std::string json;
-    const std::wstring api = L"https://api.github.com/repos/" + Widen(src.repo) + L"/releases/latest";
-    const int status = HttpsGet(api, json, 8u << 20, &rel.error);
+    const int status = GitHubLatest(src.repo, json, &rel.error);
     if (status != 200) {
         if (status) rel.error = status == 403 ? F(L"GitHub answered %1 (too many requests: try again in an hour)", std::to_wstring(status))
                                               : F(L"GitHub answered %1", std::to_wstring(status));
@@ -827,7 +826,7 @@ HostRelease LatestModRelease(const char* repo, const char* spec) {
     const std::string start = parts.size() > 0 ? Narrow(Lower(parts[0])) : "", ext = parts.size() > 1 ? Narrow(Lower(parts[1])) : "",
                       must = parts.size() > 2 ? Narrow(Lower(parts[2])) : "";
     std::string json;
-    const int status = HttpsGet(L"https://api.github.com/repos/" + Widen(repo) + L"/releases/latest", json, 8u << 20, &rel.error);
+    const int status = GitHubLatest(repo, json, &rel.error);
     if (status != 200) {
         if (status) rel.error = status == 403 ? F(L"GitHub answered %1 (too many requests: try again in an hour)", std::to_wstring(status))
                                               : F(L"GitHub answered %1", std::to_wstring(status));
