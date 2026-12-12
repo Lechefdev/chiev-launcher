@@ -1024,6 +1024,13 @@ int RunHeadless(int argc, wchar_t** argv) {
         const std::wstring why = missing ? FetchAgility(v, folder) : L"";
         ok = why.empty();
         Headless::Sink(ok ? Kind::Ok : Kind::Error, !missing ? L"nothing to do" : ok ? L"fetched" : why, &h);
+    } else if (action == L"carry-mods") {  // copies the mods of the host --mod EXE into the host --larp EXE (what the popup's Yes does)
+        const auto files = ModsToCarry(mod, ResolveLarp(larp));
+        for (const auto& f : files) Headless::Sink(Kind::Info, L"  " + f.first + L" -> " + f.second, &h);
+        std::wstring err;
+        const int n = CarryMods(files, &err);
+        ok = err.empty();
+        Headless::Sink(ok ? Kind::Ok : Kind::Error, L"copied " + std::to_wstring(n) + (err.empty() ? L"" : L": " + err), &h);
     } else if (action == L"ensure-core") {  // puts Chiev VI's core in the host given (or VODKA's setup folder) if it lacks it
         const std::wstring exe = larp.empty() ? InstalledVodka() : ResolveLarp(larp);
         const std::wstring put = EnsureCore(ins, exe, game.empty() ? ins.KnownGame() : game);

@@ -1276,3 +1276,56 @@ bool EnsureMenu(std::wstring* err) {
         }
     return false;
 }
+
+// ------------------------------------------------------------------ your mods in a new host version
+// A new version of a host is a new folder: the mods in the old one's own mods and VISE plugins folders aren't in it.
+// These are the files to copy (from, to): what the new one lacks, without Chiev VI's own files (Install puts its current
+// ones in) and without logs. Files switched off (.off) stay off. Folders shared by every version need nothing.
+std::vector<std::pair<std::wstring, std::wstring>> ModsToCarry(const std::wstring& fromExe, const std::wstring& toExe) {
+    std::vector<std::pair<std::wstring, std::wstring>> out;
+    if (fromExe.empty() || toExe.empty() || !IsFile(fromExe) || Lower(Parent(fromExe)) == Lower(Parent(toExe))) return out;
+    for (const wchar_t* sub : {L"mods", L"plugins"}) {
+        const std::wstring a = Join(Parent(fromExe), sub), b = Join(Parent(toExe), sub);
+        std::vector<std::wstring> files;
+        AllFiles(a, files);
+        for (const auto& f : files) {
+            std::wstring name = Lower(Leaf(f));
+            if (EndsWith(name, L".off")) name.resize(name.size() - 4);
+            if (IsChievOwn(name) || name == L"shvi-game-dir.txt" || EndsWith(name, L".log")) continue;
+            const std::wstring to = Join(b, f.substr(a.size() + 1));
+            if (IsFile(to) || IsFile(to + L".off") || (EndsWith(Lower(to), L".off") && IsFile(to.substr(0, to.size() - 4)))) continue;
+            out.emplace_back(f, to);
+        }
+    }
+    return out;
+}
+// Copies them. The Store's lists of what it installed get the new copies too, so REMOVE takes them away as well.
+int CarryMods(const std::vector<std::pair<std::wstring, std::wstring>>& files, std::wstring* err) {
+    int n = 0;
+    std::vector<std::pair<std::wstring, std::wstring>> done;
+    for (const auto& [from, to] : files) {
+        MakeDirs(Parent(to));
+        if (CopyFileW(from.c_str(), to.c_str(), TRUE)) {
+            ++n;
+            done.emplace_back(Lower(from), to);
+        } else if (err->empty()) *err = L"could not copy " + Leaf(from) + L": " + ErrorText(GetLastError());
+    }
+    std::vector<std::wstring> lists;
+    AllFiles(Join(StoreRoot(), L"installed"), lists);
+    for (const auto& l : lists) {
+        std::string text;
+        if (!ReadAll(l, text)) continue;
+        std::string add;
+        for (const auto& line : Split(Widen(text), L'\n')) {
+            std::wstring p = line;
+            while (!p.empty() && (p.back() == L'\r' || p.back() == L' ')) p.pop_back();
+            for (const auto& [from, to] : done)
+                if (Lower(p) == from || Lower(p) + L".off" == from) add += Narrow(to) + "\n";
+        }
+        if (!add.empty()) {
+            text += add;
+            WriteAll(l, text.data(), text.size());
+        }
+    }
+    return n;
+}

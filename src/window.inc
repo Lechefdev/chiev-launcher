@@ -62,7 +62,7 @@ constexpr COLORREF kBlack = RGB(0x08, 0x07, 0x0E), kBg = RGB(0x12, 0x0E, 0x1C), 
                    kLine = RGB(0x3A, 0x2E, 0x55), kText = RGB(0xEE, 0xEC, 0xF8), kDim = RGB(0x9A, 0x94, 0xB0), kPink = RGB(0xFF, 0x2D, 0x95),
                    kOrange = RGB(0xFF, 0x9F, 0x43), kCoral = RGB(0xFF, 0x5E, 0x6E), kCyan = RGB(0x2D, 0xE2, 0xD6), kGreen = RGB(0x3D, 0xDC, 0x84);
 constexpr COLORREF kHostColor[] = {kPink, kOrange, kCyan, RGB(0x1E, 0x96, 0xFF), RGB(0x9B, 0x5C, 0xFF), kGreen};
-constexpr wchar_t kWhatsNew[] = L"VODKA 0.6 picked in the launcher no longer crashes at start: the launcher puts in Microsoft's D3D12 runtime it needs.";
+constexpr wchar_t kWhatsNew[] = L"A new host version asks to bring your mods along. VODKA 0.6 picked here no longer crashes at start (D3D12 runtime).";
 
 struct Fetch {
     Release rel;
@@ -752,6 +752,24 @@ std::wstring ModsSummary() {
     return L"Mods on: " + s;
 }
 
+// After a new version is installed: offer to copy the mods of the one played until now into it.
+void AskCarryMods(const std::wstring& before, const std::wstring& now, const std::wstring& label) {
+    const auto files = ModsToCarry(before, now);
+    if (files.empty()) return;
+    std::wstring list;
+    for (std::size_t i = 0; i < files.size() && i < 12; ++i) list += L"  " + files[i].first.substr(Parent(before).size() + 1) + L"\n";
+    if (files.size() > 12) list += L"  and " + std::to_wstring(files.size() - 12) + L" more\n";
+    const std::wstring q = L"Would you like to install your mods in " + label + L"?\n\nThey're in the version you played until now (" +
+                           Parent(before) + L"):\n\n" + list + L"\nThey're copied: the old version keeps its own.";
+    if (MessageBoxW(g_ui.wnd, q.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) != IDYES) {
+        PlayLog(L"Your mods weren't copied into " + label + L". Get them from the Store, or put them in its mods folder.");
+        return;
+    }
+    std::wstring err;
+    const int n = CarryMods(files, &err);
+    PlayLog(std::to_wstring(n) + L" of your mod files copied into " + label + L"." + (err.empty() ? L"" : L" " + err + L"."));
+    g_ui.mods = FindMods(g_ui.ins, CurrentHostExe(), CurrentGame());
+}
 // ------------------------------------------------------------------ play
 void Play() {
     if (g_ui.run.proc) return;
@@ -2233,6 +2251,9 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_dl.host == g_ui.host) SetUpdNote(L"Download stopped: " + done->error, kCoral);
         }
         else {
+            // The version played until now: this host's, else the host picked (mods made for Chiev's SDK run on each).
+            std::wstring before = HostExe(h.id);
+            if (before.empty() || !IsFile(before)) before = CurrentHostExe();
             SetHostExe(h.id, done->exe);
             g_ui.newer[g_dl.host].clear();
             if (g_dl.host == g_ui.host) SetUpdNote(std::wstring(h.label) + L" " + Widen(g_dl.rel.tag) + L" is installed and picked. Your other versions stay in the list.", kGreen);
@@ -2246,6 +2267,7 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (g_ui.ins.Install(game, done->exe)) PlayLog(L"Chiev VI is in it. Press PLAY.");
                 else PlayLog(L"Chiev VI couldn't be put in it: the Install page says why.");
             } else PlayLog(L"Pick your game folder on the Install page, then press Install there.");
+            AskCarryMods(before, done->exe, std::wstring(h.label) + L" " + Widen(g_dl.rel.tag));
         }
         ProfileToUi();
         return 0;
