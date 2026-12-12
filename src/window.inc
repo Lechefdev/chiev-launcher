@@ -1107,7 +1107,7 @@ void PaintMods(Gdiplus::Graphics& g, HDC dc) {
         return;
     }
     if (!g_ui.modNotice.empty()) Say(g, dc, g_ui.bold, L"\x26A0  " + g_ui.modNotice, Sf(560), Sf(572), kOrange, Sf(540), Sf(40));
-    Say(g, dc, g_ui.tiny, T(L"CLICK: ON / OFF  \u00B7  RIGHT-CLICK: REMOVE"), Sf(240), Sf(576), kDim);
+    Say(g, dc, g_ui.tiny, T(L"CLICK: ON / OFF  \u00B7  RIGHT-CLICK: REMOVE"), Sf(636), Sf(572), kDim);  // beside the buttons, not under them
     g.SetClip(Gdiplus::RectF(Sf(230), Sf(kModTop), Sf(880), Sf(kModBottom - kModTop)));
     for (const Slot& sl : ModLayout()) {
         const float x = static_cast<float>(sl.r.left), y = static_cast<float>(sl.r.top), w = static_cast<float>(sl.r.right - sl.r.left),
@@ -2414,7 +2414,7 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             EnableWindow(GetDlgItem(wnd, IDC_HOSTUPD), TRUE);
             if (g_ui.checkFound.empty()) PlayLog(T(L"Everything is up to date."));
             else {
-                PlayLog(F(L"New versions: %1. Pick them in the Version menu.", JoinList(g_ui.checkFound, L',')));
+                PlayLog(F(L"New versions: %1. Pick them in the Version menu.", [] { std::wstring j; for (const auto& x : g_ui.checkFound) j += (j.empty() ? L"" : L", ") + x; return j; }()));
                 MsgBox(wnd, F(L"New versions are out:\n\n%1\n\nPick a host, then Get it from the Version menu on the Play page.", JoinList(g_ui.checkFound, L'\n')),
                        MB_OK | MB_ICONINFORMATION);
             }
