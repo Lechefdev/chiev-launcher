@@ -20,6 +20,7 @@ file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/launcher.rc
 "#include \"payload_ids.h\"
 #include <winres.h>
 IDR_LOGO RCDATA \"${assets}/chiev-logo.png\"
+IDR_TRANSLATIONS RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/lang/translations.txt\"
 IDI_CHIEV ICON \"${assets}/chiev.ico\"
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION CHIEV_VERSION_RC
@@ -46,6 +47,7 @@ BEGIN
   END
 END
 ")
+set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/launcher.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/lang/translations.txt)
 add_executable(chiev_launcher WIN32 src/setup.cpp ${CMAKE_CURRENT_BINARY_DIR}/launcher.rc src/setup.manifest)
 set_target_properties(chiev_launcher PROPERTIES OUTPUT_NAME Chiev-Launcher)
 target_include_directories(chiev_launcher PRIVATE ${CMAKE_CURRENT_BINARY_DIR} src)

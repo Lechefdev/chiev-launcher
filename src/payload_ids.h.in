@@ -11,6 +11,7 @@
 #define IDR_LANG_PT 207
 #define IDR_LANG_ZH 208
 #define IDR_LOGO 209
+#define IDR_TRANSLATIONS 210  // lang/translations.txt: the launcher's own texts in every language
 #define IDI_CHIEV 1
 // Modmee Character Editor and VISE, the loader it runs on (only when CHIEV_ADDONS_DIR had them at build time)
 #define IDR_MM_FIRST 220

@@ -24,6 +24,12 @@ A free, open-source launcher for GTA VI PC builds (larp and the builds based on 
 
 No game files, pictures or footage are in this repository or its releases. You need your own copy of the game.
 
+## Languages
+
+The launcher speaks English, French, Spanish, Brazilian Portuguese, German, Turkish, Simplified Chinese and Arabic (read right to left). It starts in your Windows display language when it has it, otherwise in English; pick another in **Settings > Language** (saved as `language` in `[launcher]` of `%LOCALAPPDATA%\Chiev VI\launcher.ini`). The window changes language at once, no restart.
+
+The translations are in [`lang/translations.txt`](lang/translations.txt), one line per text (English, then the seven others, split by `|`), and are built into the exe: nothing is fetched online. A text with no translation shows in English. After changing the sources or that file, `python lang/check_lang.py` lists texts with no line, lines no longer used and lines with a wrong number of columns or `%1` markers.
+
 ## Privacy
 
 No tracking and no telemetry. The launcher goes online to ask GitHub for new versions when it opens and every 6 hours (switch that off in Settings), and when you press Download, Install, Update or Check for updates: only to GitHub, nuget.org for Microsoft's D3D12 runtime, and the mods' own pages for the Store's pictures.

@@ -28,10 +28,10 @@ struct HostKind {
 constexpr HostKind kHosts[] = {{L"larp", L"larp (LarpCity)", L"LC"},   {L"neo", L"LarpCity Neo", L"NEO"},
                                {L"vodka", L"VODKA", L"VK"},             {L"larpamd", L"larp-amd", L"AMD"},
                                {L"minixs", L"MiniXS", L"XS"},
-                               {L"bogdy", L"VIctory-bogdy", L"VB"},     {L"other", L"Another larp-based host", L"+"}};
+                               {L"bogdy", L"VIctory-bogdy", L"VB"},     {L"other", N(L"Another larp-based host"), L"+"}};
 constexpr const wchar_t* kResolutions[] = {L"1280x720", L"1600x900", L"1920x1080", L"2560x1080", L"2560x1440", L"3440x1440", L"3840x2160"};
-constexpr const wchar_t* kDisplays[] = {L"borderless", L"fullscreen", L"windowed"};
-constexpr const wchar_t* kUpscales[] = {L"quality", L"balanced", L"performance", L"ultra performance"};
+constexpr const wchar_t* kDisplays[] = {N(L"borderless"), N(L"fullscreen"), N(L"windowed")};  // values in launcher.ini; shown translated
+constexpr const wchar_t* kUpscales[] = {N(L"quality"), N(L"balanced"), N(L"performance"), N(L"ultra performance")};
 constexpr const wchar_t* kConsoles[] = {L"series-x", L"series-s"};
 
 std::vector<std::wstring> Split(const std::wstring& s, wchar_t sep) {
@@ -131,11 +131,11 @@ struct Mod {
 };
 std::wstring ModName(const std::wstring& file) {
     const std::wstring l = Lower(file);
-    if (l == L"shvi_core.dll") return L"Chiev VI core (needed by the Chiev VI menu)";
-    if (l == L"trainer.asi") return L"Chiev VI menu (F4)";
+    if (l == L"shvi_core.dll") return T(L"Chiev VI core (needed by the Chiev VI menu)");
+    if (l == L"trainer.asi") return T(L"Chiev VI menu (F4)");
     if (l == L"modmee.asi") return L"Modmee Character Editor";
-    if (l == L"lucia_mandy.asi") return L"Modmee (old name)";
-    if (l == L"xinput1_4.dll") return L"VISE plugin loader (needed by Modmee and VISE plugins)";
+    if (l == L"lucia_mandy.asi") return T(L"Modmee (old name)");
+    if (l == L"xinput1_4.dll") return T(L"VISE plugin loader (needed by Modmee and VISE plugins)");
     return file;
 }
 std::vector<Mod> FindMods(const Installer& ins, const std::wstring& hostExe, const std::wstring& game) {
@@ -304,7 +304,7 @@ std::wstring StartGame(const Profile& p, const std::wstring& hostExe, const std:
     const BOOL ok = CreateProcessW(hostExe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &si, &pi);
     const DWORD e = GetLastError();
     if (out_ != INVALID_HANDLE_VALUE) CloseHandle(out_);
-    if (!ok) return L"could not start " + hostExe + L": " + ErrorText(e);
+    if (!ok) return F(L"could not start %1: %2", hostExe, ErrorText(e));
     CloseHandle(pi.hThread);
     out->proc = pi.hProcess;
     out->startTick = GetTickCount();
@@ -402,11 +402,11 @@ std::vector<std::wstring> SaveFolders(const std::vector<std::wstring>& hostExes 
 // Who uses a save folder, from its home's name.
 std::wstring SaveOwner(const std::wstring& saves) {
     const std::wstring home = Parent(Parent(Parent(saves))), n = Lower(Leaf(home));
-    if (n == L"larp") return L"larp, VODKA and larp-amd (shared)";
+    if (n == L"larp") return T(L"larp, VODKA and larp-amd (shared)");
     if (n == L"larp-neo") return L"LarpCity Neo";
     if (n == L"darner") return L"Darner";
     if (n == L"vodka") return L"VODKA";
-    if (EndsWith(n, L"victory")) return n == L"victory" ? L"VIctory" : L"VIctory fork (" + Leaf(home) + L")";
+    if (EndsWith(n, L"victory")) return n == L"victory" ? L"VIctory" : F(L"VIctory fork (%1)", Leaf(home));
     return Leaf(home);
 }
 struct SaveSpot {
@@ -453,7 +453,7 @@ std::vector<std::pair<std::wstring, std::wstring>> SaveTargets(const std::vector
         const std::wstring p = Join(Join(Join(lad, home), L"data"), Join(kGameTitle, L"saves"));
         bool have = false;
         for (const auto& f : found) have = have || Lower(f) == Lower(p);
-        if (!have) out.push_back({SaveOwner(p) + L" (no saves yet)", p});
+        if (!have) out.push_back({F(L"%1 (no saves yet)", SaveOwner(p)), p});
     }
     return out;
 }
@@ -556,7 +556,8 @@ HostRelease LatestHostRelease(const HostSource& src) {
     const std::wstring api = L"https://api.github.com/repos/" + Widen(src.repo) + L"/releases/latest";
     const int status = HttpsGet(api, json, 8u << 20, &rel.error);
     if (status != 200) {
-        if (status) rel.error = L"GitHub answered " + std::to_wstring(status) + (status == 403 ? L" (too many requests: try again in an hour)" : L"");
+        if (status) rel.error = status == 403 ? F(L"GitHub answered %1 (too many requests: try again in an hour)", std::to_wstring(status))
+                                              : F(L"GitHub answered %1", std::to_wstring(status));
         return rel;
     }
     rel.tag = JsonString(json, "tag_name", 0);
@@ -580,8 +581,8 @@ HostRelease LatestHostRelease(const HostSource& src) {
         }
         prev = at + 1;
     }
-    if (rel.url.empty()) rel.error = L"its latest release (" + Widen(rel.tag) + L") has no Windows build for your card";
-    else if (rel.sha256.empty()) rel.error = L"GitHub gives no SHA-256 for " + Widen(rel.name) + L", so it can't be checked";
+    if (rel.url.empty()) rel.error = F(L"its latest release (%1) has no Windows build for your card", Widen(rel.tag));
+    else if (rel.sha256.empty()) rel.error = F(L"GitHub gives no SHA-256 for %1, so it can't be checked", Widen(rel.name));
     return rel;
 }
 std::wstring FindExe(const std::wstring& dir, const std::vector<std::wstring>& names, int depth = 4) {
@@ -597,11 +598,11 @@ std::wstring InstallHost(const HostSource& src, const HostRelease& rel, std::ato
     std::string bytes;
     const int status = HttpsGet(Widen(rel.url), bytes, static_cast<std::size_t>(rel.size) + (1u << 20), err, progress);
     if (status != 200) {
-        if (status) *err = L"the download answered " + std::to_wstring(status);
+        if (status) *err = F(L"the download answered %1", std::to_wstring(status));
         return {};
     }
     if (Sha256Hex(bytes) != rel.sha256) {
-        *err = L"the file doesn't match the SHA-256 GitHub published for it: nothing was installed";
+        *err = T(L"the file doesn't match the SHA-256 GitHub published for it: nothing was installed");
         return {};
     }
     std::wstring tag = Widen(rel.tag);
@@ -611,7 +612,7 @@ std::wstring InstallHost(const HostSource& src, const HostRelease& rel, std::ato
     MakeDirs(dir);
     const std::wstring file = Join(dir, Widen(rel.name));
     if (const DWORD e = WriteAll(file, bytes.data(), bytes.size())) {
-        *err = L"could not write " + file + L": " + ErrorText(e);
+        *err = F(L"could not write %1: %2", file, ErrorText(e));
         return {};
     }
     bytes.clear();
@@ -625,7 +626,7 @@ std::wstring InstallHost(const HostSource& src, const HostRelease& rel, std::ato
         STARTUPINFOW si{sizeof(si)};
         PROCESS_INFORMATION pi{};
         if (!CreateProcessW(tar.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &si, &pi)) {
-            *err = L"could not unpack " + file + L": " + ErrorText(GetLastError());
+            *err = F(L"could not unpack %1: %2", file, ErrorText(GetLastError()));
             return {};
         }
         WaitForSingleObject(pi.hProcess, INFINITE);
@@ -634,13 +635,13 @@ std::wstring InstallHost(const HostSource& src, const HostRelease& rel, std::ato
         CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);
         if (code != 0) {
-            *err = L"could not unpack " + file + L" (tar " + std::to_wstring(code) + L")";
+            *err = F(L"could not unpack %1 (tar %2)", file, std::to_wstring(code));
             return {};
         }
         DeleteFileW(file.c_str());
     }
     const std::wstring exe = FindExe(dir, Split(src.exes, L';'));
-    if (exe.empty()) *err = L"unpacked to " + dir + L", but none of " + std::wstring(src.exes) + L" is in it: pick its program in Settings";
+    if (exe.empty()) *err = F(L"unpacked to %1, but none of %2 is in it: pick its program in Settings", dir, src.exes);
     return exe;
 }
 
@@ -679,20 +680,20 @@ HostRelease RepoFile(const char* repo, const std::wstring& path) {
     std::string json;
     const int status = HttpsGet(L"https://api.github.com/repos/" + Widen(repo) + L"/git/trees/HEAD?recursive=1", json, 16u << 20, &rel.error);
     if (status != 200) {
-        if (status) rel.error = L"GitHub answered " + std::to_wstring(status);
+        if (status) rel.error = F(L"GitHub answered %1", std::to_wstring(status));
         return rel;
     }
     const std::string key = "\"path\":\"" + Narrow(path) + "\"";
     const std::size_t at = json.find(key);
     if (at == std::string::npos) {
-        rel.error = L"the repository no longer has " + path;
+        rel.error = F(L"the repository no longer has %1", path);
         return rel;
     }
     const std::size_t end = json.find('}', at);
     std::size_t d = 0;
     const std::string sha = JsonString(json, "sha", at, &d);
     if (d == std::string::npos || d > end || sha.size() != 40) {
-        rel.error = L"GitHub gives no hash for " + path;
+        rel.error = F(L"GitHub gives no hash for %1", path);
         return rel;
     }
     rel.sha256 = "GIT:" + UpperHex(sha);
@@ -711,7 +712,8 @@ HostRelease LatestModRelease(const char* repo, const char* spec) {
     std::string json;
     const int status = HttpsGet(L"https://api.github.com/repos/" + Widen(repo) + L"/releases/latest", json, 8u << 20, &rel.error);
     if (status != 200) {
-        if (status) rel.error = L"GitHub answered " + std::to_wstring(status) + (status == 403 ? L" (too many requests: try again in an hour)" : L"");
+        if (status) rel.error = status == 403 ? F(L"GitHub answered %1 (too many requests: try again in an hour)", std::to_wstring(status))
+                                              : F(L"GitHub answered %1", std::to_wstring(status));
         return rel;
     }
     rel.tag = JsonString(json, "tag_name", 0);
@@ -740,8 +742,8 @@ HostRelease LatestModRelease(const char* repo, const char* spec) {
         }
         prev = at + 1;
     }
-    if (rel.url.empty()) rel.error = L"its latest release (" + Widen(rel.tag) + L") has no file Chiev VI knows how to install";
-    else if (rel.sha256.empty()) rel.error = L"GitHub gives no SHA-256 for " + Widen(rel.name) + L", so it can't be checked";
+    if (rel.url.empty()) rel.error = F(L"its latest release (%1) has no file Chiev VI knows how to install", Widen(rel.tag));
+    else if (rel.sha256.empty()) rel.error = F(L"GitHub gives no SHA-256 for %1, so it can't be checked", Widen(rel.name));
     return rel;
 }
 bool CopyTree(const std::wstring& from, const std::wstring& to, std::vector<std::wstring>& placed, std::wstring* err) {
@@ -756,7 +758,7 @@ bool CopyTree(const std::wstring& from, const std::wstring& to, std::vector<std:
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ok = CopyTree(Join(from, n), Join(to, n), placed, err) && ok;
         else if (CopyFileW(Join(from, n).c_str(), Join(to, n).c_str(), FALSE)) placed.push_back(Join(to, n));
         else {
-            *err = L"could not copy " + n + L" to " + to + L": " + ErrorText(GetLastError()) + L" (close the game first)";
+            *err = F(L"could not copy %1 to %2: %3 (close the game first)", n, to, ErrorText(GetLastError()));
             ok = false;
         }
     } while (FindNextFileW(h, &fd));
@@ -793,7 +795,7 @@ bool CopyModFiles(const std::wstring& from, const std::wstring& to, std::vector<
         FindFilesExt(from, ext, f, 0);
         for (const auto& x : f) {
             if (!CopyFileW(x.c_str(), Join(to, Leaf(x)).c_str(), FALSE)) {
-                *err = L"could not copy " + Leaf(x) + L" to " + to + L" (close the game first)";
+                *err = F(L"could not copy %1 to %2 (close the game first)", Leaf(x), to);
                 return false;
             }
             placed.push_back(Join(to, Leaf(x)));
@@ -809,7 +811,7 @@ bool Unzip(const std::wstring& file, const std::wstring& dir, std::wstring* err)
     STARTUPINFOW si{sizeof(si)};
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(tar.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &si, &pi)) {
-        *err = L"could not unpack " + file + L": " + ErrorText(GetLastError());
+        *err = F(L"could not unpack %1: %2", file, ErrorText(GetLastError()));
         return false;
     }
     WaitForSingleObject(pi.hProcess, INFINITE);
@@ -817,7 +819,7 @@ bool Unzip(const std::wstring& file, const std::wstring& dir, std::wstring* err)
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
-    if (code) *err = L"could not unpack " + file + L" (tar " + std::to_wstring(code) + L")";
+    if (code) *err = F(L"could not unpack %1 (tar %2)", file, std::to_wstring(code));
     return code == 0;
 }
 
@@ -889,25 +891,25 @@ std::wstring FetchAgility(unsigned version, const std::wstring& folder) {
     const AgilityPin* pin = nullptr;
     for (const auto& a : kAgility)
         if (a.version == version) pin = &a;
-    if (!pin) return L"it asks for Microsoft's D3D12 runtime " + std::to_wstring(version) + L", which Chiev doesn't know yet: start it once with its own launcher";
+    if (!pin) return F(L"it asks for Microsoft's D3D12 runtime %1, which Chiev doesn't know yet: start it once with its own launcher", std::to_wstring(version));
     std::string bytes;
     std::wstring err;
     const int status = HttpsGet(pin->url, bytes, 128u << 20, &err);
-    if (status != 200) return L"the download of Microsoft's D3D12 runtime stopped: " + (status ? L"nuget.org answered " + std::to_wstring(status) : err);
+    if (status != 200) return F(L"the download of Microsoft's D3D12 runtime stopped: %1", status ? F(L"nuget.org answered %1", std::to_wstring(status)) : err);
     const std::wstring stage = Join(KnownFolder(FOLDERID_LocalAppData), L"Chiev VI\\store\\dl\\d3d12-" + std::to_wstring(version));
     MakeDirs(stage);
     const std::wstring pkg = Join(stage, L"package.zip");
-    if (const DWORD e = WriteAll(pkg, bytes.data(), bytes.size())) return L"could not write " + pkg + L": " + ErrorText(e);
+    if (const DWORD e = WriteAll(pkg, bytes.data(), bytes.size())) return F(L"could not write %1: %2", pkg, ErrorText(e));
     bytes.clear();
     if (!Unzip(pkg, stage, &err)) return err;
     const std::wstring got = Join(stage, L"build\\native\\bin\\x64\\D3D12Core.dll");
     std::string core;
     std::wstring out;
-    if (!ReadAll(got, core) || Sha256Hex(core) != pin->sha256) out = L"Microsoft's D3D12 runtime doesn't match the SHA-256 VODKA pins for it: nothing was put in";
+    if (!ReadAll(got, core) || Sha256Hex(core) != pin->sha256) out = T(L"Microsoft's D3D12 runtime doesn't match the SHA-256 VODKA pins for it: nothing was put in");
     else {
         MakeDirs(folder);
         if (!CopyFileW(got.c_str(), Join(folder, L"D3D12Core.dll").c_str(), FALSE))
-            out = L"could not put D3D12Core.dll in " + folder + L": " + ErrorText(GetLastError());
+            out = F(L"could not put D3D12Core.dll in %1: %2", folder, ErrorText(GetLastError()));
         else CopyFileW(Join(stage, L"LICENSE.txt").c_str(), Join(folder, L"LICENSE.txt").c_str(), FALSE);
     }
     std::wstring from = stage + std::wstring(1, L'\0');
@@ -926,13 +928,13 @@ std::vector<std::wstring> InstallStoreMod(const Installer& ins, const std::wstri
     std::string bytes;
     const int status = HttpsGet(Widen(rel.url), bytes, static_cast<std::size_t>(rel.size) + (1u << 20), err, progress);
     if (status != 200) {
-        if (status) *err = L"the download answered " + std::to_wstring(status);
+        if (status) *err = F(L"the download answered %1", std::to_wstring(status));
         return {};
     }
     const bool git = rel.sha256.rfind("GIT:", 0) == 0;
     if (git ? Sha1Hex("blob " + std::to_string(bytes.size()) + std::string(1, '\0') + bytes) != rel.sha256.substr(4) : Sha256Hex(bytes) != rel.sha256) {
-        *err = git ? L"the file doesn't match git's hash of it on GitHub: nothing was installed"
-                   : L"the file doesn't match the SHA-256 GitHub published for it: nothing was installed";
+        *err = git ? T(L"the file doesn't match git's hash of it on GitHub: nothing was installed")
+                   : T(L"the file doesn't match the SHA-256 GitHub published for it: nothing was installed");
         return {};
     }
     std::wstring safe = id;
@@ -948,7 +950,7 @@ std::vector<std::wstring> InstallStoreMod(const Installer& ins, const std::wstri
     MakeDirs(stage);
     const std::wstring file = Join(stage, Widen(rel.name));
     if (const DWORD e = WriteAll(file, bytes.data(), bytes.size())) {
-        *err = L"could not write " + file + L": " + ErrorText(e);
+        *err = F(L"could not write %1: %2", file, ErrorText(e));
         return {};
     }
     bytes.clear();
@@ -967,7 +969,7 @@ std::vector<std::wstring> InstallStoreMod(const Installer& ins, const std::wstri
         if (EndsWith(Lower(file), L".zip")) {
             if (!Unzip(file, app, err)) return {};
         } else if (!CopyFileW(file.c_str(), Join(app, Leaf(file)).c_str(), FALSE)) {
-            *err = L"could not copy it into " + app;
+            *err = F(L"could not copy it into %1", app);
             return {};
         }
         *open = app;
@@ -975,7 +977,7 @@ std::vector<std::wstring> InstallStoreMod(const Installer& ins, const std::wstri
             const std::wstring want = recipe.substr(4);
             *open = FindExe(app, {want});
             if (open->empty()) {
-                *err = L"unpacked in " + app + L", but " + want + L" isn't in it";
+                *err = F(L"unpacked in %1, but %2 isn't in it", app, want);
                 return {};
             }
         }
@@ -994,12 +996,12 @@ std::vector<std::wstring> InstallStoreMod(const Installer& ins, const std::wstri
     }
     if (EndsWith(lf, L".asi")) {
         if (!vise) {
-            *err = L"it's a VISE plugin, and VISE isn't in this host: install Chiev VI with Modmee on the Install page first";
+            *err = T(L"it's a VISE plugin, and VISE isn't in this host: install Chiev VI with Modmee on the Install page first");
             return {};
         }
         MakeDirs(plugins);
         if (CopyFileW(file.c_str(), Join(plugins, Leaf(file)).c_str(), FALSE)) placed.push_back(Join(plugins, Leaf(file)));
-        else *err = L"could not copy it into " + plugins + L" (close the game first)";
+        else *err = F(L"could not copy it into %1 (close the game first)", plugins);
         return placed;
     }
     const std::wstring un = Join(stage, L"files");
@@ -1023,7 +1025,7 @@ std::vector<std::wstring> InstallStoreMod(const Installer& ins, const std::wstri
     }
     if (!asis.empty()) {
         if (!vise) {
-            *err = L"it's a VISE plugin, and VISE isn't in this host: install Chiev VI with Modmee on the Install page first";
+            *err = T(L"it's a VISE plugin, and VISE isn't in this host: install Chiev VI with Modmee on the Install page first");
             return {};
         }
         // the .asi files with what sits beside them (helper dlls, data folders), not the readme and licence
@@ -1034,7 +1036,7 @@ std::vector<std::wstring> InstallStoreMod(const Installer& ins, const std::wstri
         if (!CopyModFiles(Parent(dlls.front()), mods, placed, err)) return {};
         return placed;
     }
-    *err = L"its zip has no mod file Chiev VI knows where to put. It's unpacked in " + un + L": see the mod's page for how to install it";
+    *err = F(L"its zip has no mod file Chiev VI knows where to put. It's unpacked in %1: see the mod's page for how to install it", un);
     return {};
 }
 
@@ -1072,14 +1074,14 @@ std::wstring EnsureCore(const Installer& ins, const std::wstring& hostExe, const
         if (!IsFile(core)) continue;
         if (ReadAll(core, have) && have == want) return {};
         // an older core than the menu installed in the game (Install put the new one in another host): bring it up
-        if (!CopyFileW(src.c_str(), core.c_str(), FALSE)) return L"The Chiev VI core in " + f + L" is older than the menu and could not be replaced: " + ErrorText(GetLastError()) + L".";
-        return L"The Chiev VI core in " + f + L" was older than the menu: updated.";
+        if (!CopyFileW(src.c_str(), core.c_str(), FALSE)) return F(L"The Chiev VI core in %1 is older than the menu and could not be replaced: %2.", f, ErrorText(GetLastError()));
+        return F(L"The Chiev VI core in %1 was older than the menu: updated.", f);
     }
     MakeDirs(dst);
     if (!CopyFileW(src.c_str(), Join(dst, L"shvi_core.dll").c_str(), FALSE))
-        return L"Chiev VI isn't in " + Parent(hostExe) + L" and could not be put there: " + ErrorText(GetLastError()) + L". Press Install on the Install page.";
+        return F(L"Chiev VI isn't in %1 and could not be put there: %2. Press Install on the Install page.", Parent(hostExe), ErrorText(GetLastError()));
     WriteText(Join(dst, L"shvi-game-dir.txt"), game);
-    return L"Chiev VI wasn't in " + Parent(hostExe) + L" yet: its core is now in " + dst + L" (F4 in game).";
+    return F(L"Chiev VI wasn't in %1 yet: its core is now in %2 (F4 in game).", Parent(hostExe), dst);
 }
 
 // ------------------------------------------------------------------ Store removals
@@ -1183,7 +1185,7 @@ bool RemoveStoreMod(const Installer& ins, const std::wstring& hostExe, const std
         op.pFrom = list.c_str();
         op.fFlags = FOF_ALLOWUNDO | FOF_NO_UI;
         if (SHFileOperationW(&op) != 0 || op.fAnyOperationsAborted) {
-            *err = L"Windows could not move every file to the Recycle Bin (close the game first)";
+            *err = T(L"Windows could not move every file to the Recycle Bin (close the game first)");
             return false;
         }
     }
@@ -1222,7 +1224,7 @@ bool RemoveModFile(const std::wstring& path, std::wstring* err) {
     op.pFrom = list.c_str();
     op.fFlags = FOF_ALLOWUNDO | FOF_NO_UI;
     if (SHFileOperationW(&op) != 0 || op.fAnyOperationsAborted) {
-        *err = L"Windows could not move it to the Recycle Bin (close the game first)";
+        *err = T(L"Windows could not move it to the Recycle Bin (close the game first)");
         return false;
     }
     return true;
@@ -1251,20 +1253,20 @@ bool EnsureMenu(std::wstring* err) {
         const std::wstring exe = Join(Join(root, tag), L"Chiev-VI-Setup.exe");
         if (IsFile(exe)) {
             std::string have;
-            if (ReadAll(exe, have) && Sha256Hex(have) == rel.sha256) return OpenMenuFile(exe, tag) || (*err = L"could not open " + exe, false);
+            if (ReadAll(exe, have) && Sha256Hex(have) == rel.sha256) return OpenMenuFile(exe, tag) || (*err = F(L"could not open %1", exe), false);
         }
         std::string bytes;
         const int status = HttpsGet(Widen(rel.url), bytes, static_cast<std::size_t>(rel.size) + (1u << 20), err);
         if (status == 200 && Sha256Hex(bytes) == rel.sha256) {
             MakeDirs(Parent(exe));
             if (const DWORD e = WriteAll(exe, bytes.data(), bytes.size())) {
-                *err = L"could not write " + exe + L": " + ErrorText(e);
+                *err = F(L"could not write %1: %2", exe, ErrorText(e));
                 return false;
             }
-            return OpenMenuFile(exe, tag) || (*err = L"could not open " + exe, false);
+            return OpenMenuFile(exe, tag) || (*err = F(L"could not open %1", exe), false);
         }
-        if (status == 200) *err = L"the download doesn't match the SHA-256 GitHub published for it";
-        else if (status) *err = L"the download answered " + std::to_wstring(status);
+        if (status == 200) *err = T(L"the download doesn't match the SHA-256 GitHub published for it");
+        else if (status) *err = F(L"the download answered %1", std::to_wstring(status));
     } else *err = rel.error;
     // offline or GitHub refused: the newest menu kept from before
     auto kept = SubDirs(root);
@@ -1308,7 +1310,7 @@ int CarryMods(const std::vector<std::pair<std::wstring, std::wstring>>& files, s
         if (CopyFileW(from.c_str(), to.c_str(), TRUE)) {
             ++n;
             done.emplace_back(Lower(from), to);
-        } else if (err->empty()) *err = L"could not copy " + Leaf(from) + L": " + ErrorText(GetLastError());
+        } else if (err->empty()) *err = F(L"could not copy %1: %2", Leaf(from), ErrorText(GetLastError()));
     }
     std::vector<std::wstring> lists;
     AllFiles(Join(StoreRoot(), L"installed"), lists);

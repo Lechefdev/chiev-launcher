@@ -46,6 +46,7 @@
 #include <memory>
 #include <cwctype>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace Gdiplus {
@@ -357,7 +358,7 @@ bool EnsureMenu(std::wstring* err);  // launcher.inc
 // only (LOAD_LIBRARY_AS_DATAFILE: nothing in it runs). See EnsureMenu in launcher.inc.
 HMODULE g_menuModule = nullptr;
 std::wstring g_menuVersion;  // the Chiev VI menu version that module is, "" until fetched
-bool IsMenuFile(int id) { return id != IDR_LOGO && id != IDI_CHIEV; }
+bool IsMenuFile(int id) { return id != IDR_LOGO && id != IDI_CHIEV && id != IDR_TRANSLATIONS; }
 bool Resource(int id, const void** data, std::size_t* size) {
     HMODULE from = nullptr;
     if (IsMenuFile(id)) {
@@ -372,6 +373,8 @@ bool Resource(int id, const void** data, std::size_t* size) {
     *size = SizeofResource(from, r);
     return *data != nullptr && *size > 0;
 }
+
+#include "i18n.inc"
 
 // ------------------------------------------------------------------ updates (only when the user asks)
 // The launcher's own updates (the Chiev VI menu has its own repository and releases).
@@ -388,7 +391,7 @@ int HttpsGet(const std::wstring& url, std::string& body, std::size_t limit, std:
     uc.dwHostNameLength = static_cast<DWORD>(std::size(host));
     uc.lpszUrlPath = path;
     uc.dwUrlPathLength = static_cast<DWORD>(std::size(path));
-    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc) || uc.nScheme != INTERNET_SCHEME_HTTPS) { *err = L"not an https address"; return 0; }
+    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc) || uc.nScheme != INTERNET_SCHEME_HTTPS) { *err = T(L"not an https address"); return 0; }
     HINTERNET s = WinHttpOpen(L"Chiev-VI-Setup/" CHIEV_VERSION_W, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
                               WINHTTP_NO_PROXY_BYPASS, 0);
     if (!s) s = WinHttpOpen(L"Chiev-VI-Setup/" CHIEV_VERSION_W, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -404,7 +407,7 @@ int HttpsGet(const std::wstring& url, std::string& body, std::size_t limit, std:
             DWORD avail = 0;
             if (!WinHttpQueryDataAvailable(r, &avail)) { status = 0; break; }
             if (!avail) break;
-            if (body.size() + avail > limit) { *err = L"the answer is too large"; status = 0; break; }
+            if (body.size() + avail > limit) { *err = T(L"the answer is too large"); status = 0; break; }
             const std::size_t at = body.size();
             body.resize(at + avail);
             DWORD got = 0;
@@ -415,7 +418,7 @@ int HttpsGet(const std::wstring& url, std::string& body, std::size_t limit, std:
     }
     if (!status && err->empty()) {
         const DWORD e = GetLastError();
-        *err = e ? L"no connection to " + std::wstring(host) + L" (" + std::to_wstring(e) + L")" : L"no answer from " + std::wstring(host);
+        *err = e ? F(L"no connection to %1 (%2)", host, std::to_wstring(e)) : F(L"no answer from %1", host);
     }
     if (r) WinHttpCloseHandle(r);
     if (c) WinHttpCloseHandle(c);
@@ -522,12 +525,13 @@ Release LatestRelease() {
     std::string json;
     const int status = HttpsGet(kLatestUrl, json, 4u << 20, &rel.error);
     if (status != 200) {
-        if (status) rel.error = L"GitHub answered " + std::to_wstring(status) + (status == 403 ? L" (too many checks: try again in an hour)" : L"");
+        if (status) rel.error = status == 403 ? F(L"GitHub answered %1 (too many checks: try again in an hour)", std::to_wstring(status))
+                                              : F(L"GitHub answered %1", std::to_wstring(status));
         return rel;
     }
     std::string tag = JsonString(json, "tag_name", 0);
     rel.version = !tag.empty() && (tag[0] == 'v' || tag[0] == 'V') ? tag.substr(1) : tag;
-    if (VersionParts(tag).empty()) { rel.error = L"the latest release has no version number"; return rel; }
+    if (VersionParts(tag).empty()) { rel.error = T(L"the latest release has no version number"); return rel; }
     rel.newer = NewerVersion(tag, Narrow(CHIEV_VERSION_W));
     // The Setup.exe asset; GitHub's "digest" of an asset comes before its download address in the same object.
     std::size_t prev = 0, at = 0;
@@ -546,21 +550,21 @@ Release LatestRelease() {
     }
     const std::string notesHash = NotesHash(JsonString(json, "body", 0), kSetupAsset);
     if (!notesHash.empty()) rel.sha256 = notesHash;
-    if (rel.url.empty()) rel.error = L"the latest release has no Chiev-Launcher.exe";
-    else if (rel.sha256.empty()) rel.error = L"the latest release gives no SHA-256 for Chiev-Launcher.exe, so it can't be checked";
+    if (rel.url.empty()) rel.error = T(L"the latest release has no Chiev-Launcher.exe");
+    else if (rel.sha256.empty()) rel.error = T(L"the latest release gives no SHA-256 for Chiev-Launcher.exe, so it can't be checked");
     return rel;
 }
 // Downloads the release's Setup.exe and checks it against the published SHA-256.
 bool FetchSetup(const Release& rel, std::string& bytes, std::wstring* err) {
     const int status = HttpsGet(Widen(rel.url), bytes, 64u << 20, err);
     if (status != 200) {
-        if (status) *err = L"the download answered " + std::to_wstring(status);
+        if (status) *err = F(L"the download answered %1", std::to_wstring(status));
         return false;
     }
-    if (bytes.size() < 2 || bytes[0] != 'M' || bytes[1] != 'Z') { *err = L"the download is not a program"; return false; }
+    if (bytes.size() < 2 || bytes[0] != 'M' || bytes[1] != 'Z') { *err = T(L"the download is not a program"); return false; }
     const std::string got = Sha256Hex(bytes);
     if (got != rel.sha256) {
-        *err = L"the download's SHA-256 (" + Widen(got) + L") is not the one published (" + Widen(rel.sha256) + L"): not installed";
+        *err = F(L"the download's SHA-256 (%1) is not the one published (%2): not installed", Widen(got), Widen(rel.sha256));
         return false;
     }
     return true;
@@ -591,11 +595,15 @@ std::wstring PlaceSetup(const std::string& bytes, const std::string& version, st
     GetTempPathW(MAX_PATH, tmp);
     const std::wstring alt = Join(tmp, L"Chiev-VI-Setup-v" + Widen(version) + L".exe");
     DeleteFileW(alt.c_str());
-    if (const DWORD e = WriteInPlace(alt, bytes.data(), bytes.size(), CREATE_NEW)) { *err = L"could not save it: " + ErrorText(e); return {}; }
+    if (const DWORD e = WriteInPlace(alt, bytes.data(), bytes.size(), CREATE_NEW)) { *err = F(L"could not save it: %1", ErrorText(e)); return {}; }
     return alt;
 }
 
 // ------------------------------------------------------------------ the installer itself
+std::wstring WriteError(const std::wstring& file, DWORD e) {
+    return e == ERROR_ACCESS_DENIED ? F(L"could not write %1: %2 (right click the installer > Run as administrator)", file, ErrorText(e))
+                                    : F(L"could not write %1: %2", file, ErrorText(e));
+}
 enum class Kind { Info, Ok, Note, Error, Head };
 
 struct Installer {
@@ -676,29 +684,28 @@ struct Installer {
 
     // Windows, its Direct3D 12 files and the game's version. True when nothing is missing.
     bool Requirements(const std::wstring& game) {
-        Say(Kind::Head, L"What Chiev VI needs:");
+        Say(Kind::Head, T(L"What Chiev VI needs:"));
         bool ok = true;
         DWORD major = 0;
         const DWORD build = WindowsBuild(&major);
-        if (major >= 10) Say(Kind::Ok, L"Windows " + std::wstring(build >= 22000 ? L"11" : L"10") + L", 64-bit (build " + std::to_wstring(build) + L")");
-        else { Say(Kind::Error, L"Chiev VI needs Windows 10 or 11 (64-bit)."); ok = false; }
+        if (major >= 10) Say(Kind::Ok, F(L"Windows %1, 64-bit (build %2)", build >= 22000 ? L"11" : L"10", std::to_wstring(build)));
+        else { Say(Kind::Error, T(L"Chiev VI needs Windows 10 or 11 (64-bit).")); ok = false; }
         wchar_t sys[MAX_PATH] = {};
         GetSystemDirectoryW(sys, MAX_PATH);
         std::wstring missing;
         for (const wchar_t* f : {L"d3d12.dll", L"dxgi.dll", L"d3dcompiler_47.dll"})
             if (!IsFile(Join(sys, f))) missing += (missing.empty() ? L"" : L", ") + std::wstring(f);
-        if (missing.empty()) Say(Kind::Ok, L"DirectX 12 files (d3d12, dxgi, d3dcompiler_47)");
-        else { Say(Kind::Error, L"Windows files missing: " + missing + L". Run Windows Update, then try again."); ok = false; }
-        Say(Kind::Ok, L"no Visual C++ runtime needed (it is built into Chiev VI)");
+        if (missing.empty()) Say(Kind::Ok, T(L"DirectX 12 files (d3d12, dxgi, d3dcompiler_47)"));
+        else { Say(Kind::Error, F(L"Windows files missing: %1. Run Windows Update, then try again.", missing)); ok = false; }
+        Say(Kind::Ok, T(L"no Visual C++ runtime needed (it is built into Chiev VI)"));
         std::uint32_t stamp = 0;
         switch (CheckGame(game, &stamp)) {
-        case GameKind::Ok: Say(Kind::Ok, std::wstring(L"game version: ") + kGameBuild + L" (the one Chiev VI is made for)"); break;
+        case GameKind::Ok: Say(Kind::Ok, F(L"game version: %1 (the one Chiev VI is made for)", kGameBuild)); break;
         case GameKind::Other:
-            Say(Kind::Error, std::wstring(L"your game is a different version (") + Hex8(stamp) + L"). Chiev VI only works with " + kGameBuild +
-                                 L" (" + Hex8(kGameStamp) + L").");
+            Say(Kind::Error, F(L"your game is a different version (%1). Chiev VI only works with %2 (%3).", Hex8(stamp), kGameBuild, Hex8(kGameStamp)));
             ok = false;
             break;
-        case GameKind::Unreadable: Say(Kind::Error, L"could not read the version of game_scarlett_master.exe (is the file complete?)"); ok = false; break;
+        case GameKind::Unreadable: Say(Kind::Error, T(L"could not read the version of game_scarlett_master.exe (is the file complete?)")); ok = false; break;
         case GameKind::Missing: break;  // said by the caller
         }
         return ok;
@@ -706,42 +713,41 @@ struct Installer {
 
     bool Check(const std::wstring& game, const std::wstring& larpPicked) {
         bool okAll = Requirements(game);
-        Say(Kind::Head, L"What is installed:");
-        if (IsGameDir(game)) Say(Kind::Ok, L"game folder: " + game);
-        else { Say(Kind::Error, L"no game folder (pick the one with game_scarlett_master.exe)"); okAll = false; }
+        Say(Kind::Head, T(L"What is installed:"));
+        if (IsGameDir(game)) Say(Kind::Ok, F(L"game folder: %1", game));
+        else { Say(Kind::Error, T(L"no game folder (pick the one with game_scarlett_master.exe)")); okAll = false; }
         if (IsGameDir(game)) {
             for (const wchar_t* f : {L"shvi\\plugins\\trainer.asi", L"shvi\\shvi_core.dll"}) {
-                if (IsFile(Join(game, f))) Say(Kind::Ok, std::wstring(f) + L" in the game folder");
-                else { Say(Kind::Error, std::wstring(f) + L" missing from the game folder: press Install"); okAll = false; }
+                if (IsFile(Join(game, f))) Say(Kind::Ok, F(L"%1 in the game folder", f));
+                else { Say(Kind::Error, F(L"%1 missing from the game folder: press Install", f)); okAll = false; }
             }
         }
         std::wstring larp = ResolveLarp(larpPicked);
         if (larp.empty()) larp = KnownLarp(game);
         const LarpKind lk = CheckLarp(larp);
-        if (lk == LarpKind::Missing) { Say(Kind::Error, L"no larp.exe picked"); okAll = false; }
+        if (lk == LarpKind::Missing) { Say(Kind::Error, T(L"no larp.exe picked")); okAll = false; }
         else if (lk == LarpKind::NoLoader) {
-            Say(Kind::Error, L"this larp.exe has no mods loader: Chiev VI needs larp 1.1.8 or newer (" + larp + L")");
+            Say(Kind::Error, F(L"this larp.exe has no mods loader: Chiev VI needs larp 1.1.8 or newer (%1)", larp));
             okAll = false;
         } else {
-            Say(Kind::Ok, L"larp: " + larp);
+            Say(Kind::Ok, F(L"larp: %1", larp));
             bool core = false;
             for (const auto& m : ModsFolders(larp)) {
                 if (!IsFile(Join(m, L"shvi_core.dll"))) continue;
-                Say(core ? Kind::Note : Kind::Ok, L"shvi_core.dll in " + m + (core ? L" (a second copy: larp uses the first one)" : L""));
+                Say(core ? Kind::Note : Kind::Ok, core ? F(L"shvi_core.dll in %1 (a second copy: larp uses the first one)", m) : F(L"shvi_core.dll in %1", m));
                 core = true;
             }
-            if (!core) { Say(Kind::Error, L"shvi_core.dll is in none of this larp's mods folders: press Install"); okAll = false; }
+            if (!core) { Say(Kind::Error, T(L"shvi_core.dll is in none of this larp's mods folders: press Install")); okAll = false; }
             if ((IsFile(Join(Parent(larp), L"plugins\\modmee.asi")) || IsFile(Join(Parent(larp), L"plugins\\lucia_mandy.asi"))) &&
                 IsFile(Join(Parent(larp), L"vise_core.dll")))
-                Say(Kind::Ok, L"Modmee Character Editor: installed (Appearance > Character Editor in the menu)");
-            else Say(Kind::Info, L"Modmee Character Editor: not installed (tick it, then press Install, to add it)");
+                Say(Kind::Ok, T(L"Modmee Character Editor: installed (Appearance > Character Editor in the menu)"));
+            else Say(Kind::Info, T(L"Modmee Character Editor: not installed (tick it, then press Install, to add it)"));
         }
         for (const wchar_t* v : {L"SHVI_LOAD_DLLS", L"LARP_LOAD_DLLS"}) {
             if (RegValueSet(HKEY_CURRENT_USER, L"Environment", v) ||
                 RegValueSet(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment", v))
-                Say(Kind::Note, std::wstring(v) +
-                                    L" is set in your Windows settings: that is the old patched-launcher way, and it turns the "
-                                    L"mods-folder start off. Remove it (Start > \"Edit environment variables for your account\").");
+                Say(Kind::Note, F(L"%1 is set in your Windows settings: that is the old patched-launcher way, and it turns the "
+                                  L"mods-folder start off. Remove it (Start > \"Edit environment variables for your account\").", v));
         }
         if (IsGameDir(game)) {
             const std::wstring log = Join(game, L"shvi\\shvi.log");
@@ -758,11 +764,11 @@ struct Installer {
                         if (line.find(w) != std::string::npos) why = line;
                     pos = end + 1;
                 }
-                if (!ready.empty()) Say(Kind::Ok, L"last start: Chiev VI was ready");
-                else if (!why.empty()) Say(Kind::Error, L"last start: " + CleanDir(Widen(why)));
-                else Say(Kind::Note, L"last start: no result in shvi\\shvi.log yet");
+                if (!ready.empty()) Say(Kind::Ok, T(L"last start: Chiev VI was ready"));
+                else if (!why.empty()) Say(Kind::Error, F(L"last start: %1", CleanDir(Widen(why))));
+                else Say(Kind::Note, T(L"last start: no result in shvi\\shvi.log yet"));
             } else {
-                Say(Kind::Note, L"Chiev VI has not started yet (no shvi\\shvi.log). Start the game once, then press Check.");
+                Say(Kind::Note, T(L"Chiev VI has not started yet (no shvi\\shvi.log). Start the game once, then press Check."));
             }
         }
         return okAll;
@@ -771,56 +777,54 @@ struct Installer {
     bool Install(const std::wstring& game, const std::wstring& larpPicked) {
         errors = 0;
         if (GameRunning() && !force) {
-            Say(Kind::Error, L"The game (larp) is running. Close it first, then press Install again.");
+            Say(Kind::Error, T(L"The game (larp) is running. Close it first, then press Install again."));
             return false;
         }
         if (!IsGameDir(game)) {
-            Say(Kind::Error, L"There is no game_scarlett_master.exe in " + (game.empty() ? std::wstring(L"(no folder picked)") : game) +
-                                 L". Pick the folder that has it.");
+            Say(Kind::Error, F(L"There is no game_scarlett_master.exe in %1. Pick the folder that has it.", game.empty() ? T(L"(no folder picked)") : game.c_str()));
             return false;
         }
         const std::wstring larp = ResolveLarp(larpPicked);
         const LarpKind lk = CheckLarp(larp);
         if (lk == LarpKind::Missing) {
-            Say(Kind::Error, L"No larp.exe found in " + (larpPicked.empty() ? std::wstring(L"(nothing picked)") : larpPicked) +
-                                 L". Pick your larp.exe, or your larp folder (the release's Larp folder, or your source build).");
+            Say(Kind::Error, F(L"No larp.exe found in %1. Pick your larp.exe, or your larp folder (the release's Larp folder, or your source build).",
+                               larpPicked.empty() ? T(L"(nothing picked)") : larpPicked.c_str()));
             return false;
         }
         if (lk == LarpKind::NoLoader) {
-            Say(Kind::Error, L"This larp.exe has no mods loader: Chiev VI needs larp 1.1.8 or newer. Update larp, then try again. (" + larp + L")");
+            Say(Kind::Error, F(L"This larp.exe has no mods loader: Chiev VI needs larp 1.1.8 or newer. Update larp, then try again. (%1)", larp));
             return false;
         }
         if (!Requirements(game)) {
-            Say(Kind::Error, L"Nothing was installed: fix the lines marked above first.");
+            Say(Kind::Error, T(L"Nothing was installed: fix the lines marked above first."));
             return false;
         }
         {
             std::wstring why;
             if (!EnsureMenu(&why)) {
-                Say(Kind::Error, L"Could not get the Chiev VI menu from github.com/Lechefdev/chiev-vi: " + why);
+                Say(Kind::Error, F(L"Could not get the Chiev VI menu from github.com/Lechefdev/chiev-vi: %1", why));
                 return false;
             }
-            Say(Kind::Info, L"Chiev VI menu " + g_menuVersion + L" (from github.com/Lechefdev/chiev-vi)");
+            Say(Kind::Info, F(L"Chiev VI menu %1 (from github.com/Lechefdev/chiev-vi)", g_menuVersion));
         }
-        Say(Kind::Head, L"Installing ...");
-        Say(Kind::Info, L"game: " + game);
-        Say(Kind::Info, L"larp: " + larp);
+        Say(Kind::Head, T(L"Installing ..."));
+        Say(Kind::Info, F(L"game: %1", game));
+        Say(Kind::Info, F(L"larp: %1", larp));
         // 1. The menu, languages, native table and the core's own copy -> <game>\shvi (settings and logs stay).
         const std::wstring dest = Join(game, L"shvi");
         int put = 0;
         for (const PayloadFile& f : kPayload) {
             const void* data = nullptr;
             std::size_t size = 0;
-            if (!Resource(f.id, &data, &size)) { Say(Kind::Error, std::wstring(L"this installer is damaged: ") + f.rel + L" is missing in it"); continue; }
+            if (!Resource(f.id, &data, &size)) { Say(Kind::Error, F(L"this installer is damaged: %1 is missing in it", f.rel)); continue; }
             if (const DWORD e = WriteAll(Join(dest, f.rel), data, size)) {
-                Say(Kind::Error, L"could not write " + Join(dest, f.rel) + L": " + ErrorText(e) +
-                                     (e == ERROR_ACCESS_DENIED ? L" (right click the installer > Run as administrator)" : L""));
+                Say(Kind::Error, WriteError(Join(dest, f.rel), e));
                 continue;
             }
             ++put;
         }
-        if (put == static_cast<int>(std::size(kPayload))) Say(Kind::Ok, L"menu and languages -> " + dest);
-        if (const DWORD e = WriteText(Join(dest, kLarpFile), larp)) Say(Kind::Note, L"could not note the larp picked: " + ErrorText(e));
+        if (put == static_cast<int>(std::size(kPayload))) Say(Kind::Ok, F(L"menu and languages -> %1", dest));
+        if (const DWORD e = WriteText(Join(dest, kLarpFile), larp)) Say(Kind::Note, F(L"could not note the larp picked: %1", ErrorText(e)));
         // 2. The core -> <exe dir>\mods, and over any older copy in larp's other mods folders (the first one found wins).
         const void* core = nullptr;
         std::size_t coreSize = 0;
@@ -830,12 +834,11 @@ struct Installer {
                 const bool isMain = Lower(m) == Lower(main);
                 if (!isMain && !IsFile(Join(m, L"shvi_core.dll"))) continue;
                 if (const DWORD e = WriteAll(Join(m, L"shvi_core.dll"), core, coreSize)) {
-                    Say(Kind::Error, L"could not write " + Join(m, L"shvi_core.dll") + L": " + ErrorText(e) +
-                                         (e == ERROR_ACCESS_DENIED ? L" (right click the installer > Run as administrator)" : L""));
+                    Say(Kind::Error, WriteError(Join(m, L"shvi_core.dll"), e));
                     continue;
                 }
                 WriteText(Join(m, L"shvi-game-dir.txt"), game);
-                Say(Kind::Ok, isMain ? L"core -> " + m : L"older core replaced in " + m);
+                Say(Kind::Ok, isMain ? F(L"core -> %1", m) : F(L"older core replaced in %1", m));
             }
             // Check and the next install find the game from here.
             MakeDirs(sharedMods);
@@ -854,12 +857,12 @@ struct Installer {
             MakeDirs(moved);
             const std::wstring to = Join(moved, Leaf(Parent(s)) + L"-" + Leaf(s));
             if (MoveFileExW(s.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED))
-                Say(Kind::Note, L"moved a misplaced " + Leaf(s) + L" out of the way: " + s + L" -> " + to);
-            else Say(Kind::Note, L"a misplaced " + Leaf(s) + L" is in " + Parent(s) + L": delete it by hand.");
+                Say(Kind::Note, F(L"moved a misplaced %1 out of the way: %2 -> %3", Leaf(s), s, to));
+            else Say(Kind::Note, F(L"a misplaced %1 is in %2: delete it by hand.", Leaf(s), Parent(s)));
         }
         if (modmee) InstallModmee(Parent(larp));
         if (IsDir(Join(dest, L"shvi")))
-            Say(Kind::Note, dest + L"\\shvi is a leftover from a manual install (a shvi folder inside shvi). It is not used; you can delete it.");
+            Say(Kind::Note, F(L"%1\\shvi is a leftover from a manual install (a shvi folder inside shvi). It is not used; you can delete it.", dest));
         const int installErrors = errors;
         Check(game, larp);
         return installErrors == 0;
@@ -868,14 +871,14 @@ struct Installer {
     // Modmee Character Editor and VISE -> the folder of larp.exe. An xinput1_4.dll that is not VISE's is kept aside.
     void InstallModmee(const std::wstring& bin) {
         if (!HasModmee()) {
-            Say(Kind::Note, L"this Chiev VI menu release has no Modmee Character Editor in it: skipped");
+            Say(Kind::Note, T(L"this Chiev VI menu release has no Modmee Character Editor in it: skipped"));
             return;
         }
         const std::wstring proxy = Join(bin, L"xinput1_4.dll");
         if (IsFile(proxy) && !IsFile(Join(bin, L"vise_core.dll"))) {
             const std::wstring aside = proxy + L".before-vise";
             if (MoveFileExW(proxy.c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING))
-                Say(Kind::Note, L"another xinput1_4.dll was next to larp.exe: kept as " + aside);
+                Say(Kind::Note, F(L"another xinput1_4.dll was next to larp.exe: kept as %1", aside));
         }
         int put = 0;
         for (int i = 0; i < static_cast<int>(std::size(kModmee)); ++i) {
@@ -884,34 +887,33 @@ struct Installer {
             if (f.keep && IsFile(to)) { ++put; continue; }  // the player's own settings
             const void* data = nullptr;
             std::size_t size = 0;
-            if (!Resource(IDR_MM_FIRST + i, &data, &size)) { Say(Kind::Error, std::wstring(L"this installer is damaged: ") + f.rel + L" is missing in it"); continue; }
+            if (!Resource(IDR_MM_FIRST + i, &data, &size)) { Say(Kind::Error, F(L"this installer is damaged: %1 is missing in it", f.rel)); continue; }
             if (const DWORD e = WriteAll(to, data, size)) {
-                Say(Kind::Error, L"could not write " + to + L": " + ErrorText(e) +
-                                     (e == ERROR_ACCESS_DENIED ? L" (right click the installer > Run as administrator)" : L""));
+                Say(Kind::Error, WriteError(to, e));
                 continue;
             }
             ++put;
         }
         if (put == static_cast<int>(std::size(kModmee)))
-            Say(Kind::Ok, L"Modmee Character Editor (by Modmee, on VISE by letilav0) -> " + bin + L"\\plugins");
+            Say(Kind::Ok, F(L"Modmee Character Editor (by Modmee, on VISE by letilav0) -> %1", bin + L"\\plugins"));
     }
 
     bool Uninstall(const std::wstring& gamePicked, const std::wstring& larpPicked) {
         errors = 0;
         if (GameRunning() && !force) {
-            Say(Kind::Error, L"The game (larp) is running. Close it first, then press Uninstall again.");
+            Say(Kind::Error, T(L"The game (larp) is running. Close it first, then press Uninstall again."));
             return false;
         }
         const std::wstring g = IsGameDir(gamePicked) ? gamePicked : KnownGame();
         std::wstring larp = ResolveLarp(larpPicked);
         if (larp.empty()) larp = KnownLarp(g);
-        Say(Kind::Head, L"Taking Chiev VI out ...");
+        Say(Kind::Head, T(L"Taking Chiev VI out ..."));
         for (const auto& m : ModsFolders(larp)) {
             for (const wchar_t* f : {L"shvi_core.dll", L"shvi-game-dir.txt"}) {
                 const std::wstring p = Join(m, f);
                 if (!IsFile(p)) continue;
-                if (DeleteFileW(p.c_str())) Say(Kind::Ok, L"removed " + p);
-                else Say(Kind::Error, L"could not remove " + p + L": " + ErrorText(GetLastError()));
+                if (DeleteFileW(p.c_str())) Say(Kind::Ok, F(L"removed %1", p));
+                else Say(Kind::Error, F(L"could not remove %1: %2", p, ErrorText(GetLastError())));
             }
         }
         if (IsGameDir(g)) {
@@ -919,12 +921,12 @@ struct Installer {
                                          std::wstring(L"shvi\\") + kLarpFile}) {
                 const std::wstring p = Join(g, f);
                 if (!IsFile(p)) continue;
-                if (DeleteFileW(p.c_str())) Say(Kind::Ok, L"removed " + p);
-                else Say(Kind::Error, L"could not remove " + p + L": " + ErrorText(GetLastError()));
+                if (DeleteFileW(p.c_str())) Say(Kind::Ok, F(L"removed %1", p));
+                else Say(Kind::Error, F(L"could not remove %1: %2", p, ErrorText(GetLastError())));
             }
-            Say(Kind::Info, L"Your Chiev VI settings and logs stay in " + g + L"\\shvi (delete that folder too if you want).");
+            Say(Kind::Info, F(L"Your Chiev VI settings and logs stay in %1 (delete that folder too if you want).", g + L"\\shvi"));
         }
-        if (!errors) Say(Kind::Ok, L"Chiev VI is off. The game runs as before.");
+        if (!errors) Say(Kind::Ok, T(L"Chiev VI is off. The game runs as before."));
         return errors == 0;
     }
 };
