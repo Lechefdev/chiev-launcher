@@ -15,7 +15,7 @@ enum : int {
     IDC_PLAYLOG = 300,
     IDC_DOWNLOAD = 330, IDC_HAVEIT,
     IDC_HOSTVER = 340, IDC_HOSTUPD, IDC_HOSTGET, IDC_HOSTUPDNOTE, IDC_VERPICK, IDC_SAVEPICK, IDC_AUTOCHECK,
-    IDC_LANG = 350, IDC_KEYS, IDC_PREP,
+    IDC_LANG = 350, IDC_KEYS, IDC_PREP, IDC_AUTOUPD,
     IDC_SEL = 320,  // + picker (profile, version, console, upscaler, resolution, save)
 };
 #include "store.inc"
@@ -2095,6 +2095,7 @@ void BuildPages() {
     Make(L"BUTTON", L"\x2B07  Get it", BS_PUSHBUTTON | WS_TABSTOP, 870, 233, 120, 28, IDC_HOSTGET);
     g_ui.hostUpdNote = Make(L"STATIC", L"", SS_ENDELLIPSIS, 240, 266, 520, 20, IDC_HOSTUPDNOTE);
     Make(L"BUTTON", L"Tell me about new versions (launcher, menu, hosts)", BS_AUTOCHECKBOX | WS_TABSTOP, 770, 264, 330, 24, IDC_AUTOCHECK);
+    Make(L"BUTTON", L"Install launcher updates by itself", BS_AUTOCHECKBOX | WS_TABSTOP, 770, 288, 330, 24, IDC_AUTOUPD);
     Make(L"STATIC", L"Display mode:", 0, 240, 296, 200, 20, -1, 0, g_ui.bold);
     g_ui.display = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 240, 318, 200, 200, IDC_DISPLAY);
     Make(L"BUTTON", L"\x2328  Change keys (mouse and keyboard)...", BS_PUSHBUTTON | WS_TABSTOP, 470, 314, 300, 30, IDC_KEYS);
@@ -2205,6 +2206,7 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         ShowPage(g_ui.updated ? kInstall : kPlay);
         PostMessageW(wnd, WM_APP_SEARCH, 0, 0);
         SetTimer(wnd, kUpdTimer, 6 * 60 * 60 * 1000, nullptr);
+        if (IniGet(L"launcher", L"auto_install") == L"1") SendMessageW(GetDlgItem(wnd, IDC_AUTOUPD), BM_SETCHECK, BST_CHECKED, 0);
         if (IniGet(L"launcher", L"check_at_start", L"1") == L"1") {
             SendMessageW(GetDlgItem(wnd, IDC_AUTOCHECK), BM_SETCHECK, BST_CHECKED, 0);
             StartUpdateCheck();
@@ -2490,8 +2492,9 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_ui.checkFound.empty()) PlayLog(T(L"Everything is up to date."));
             else {
                 PlayLog(F(L"New versions: %1. Pick them in the Version menu.", [] { std::wstring j; for (const auto& x : g_ui.checkFound) j += (j.empty() ? L"" : L", ") + x; return j; }()));
-                MsgBox(wnd, F(L"New versions are out:\n\n%1\n\nPick a host, then Get it from the Version menu on the Play page.", JoinList(g_ui.checkFound, L'\n')),
-                       MB_OK | MB_ICONINFORMATION);
+                if (!g_ui.run.proc && !Installer::GameRunning())  // no pop-up over the game: the log line above says it
+                    MsgBox(wnd, F(L"New versions are out:\n\n%1\n\nPick a host, then Get it from the Version menu on the Play page.", JoinList(g_ui.checkFound, L'\n')),
+                           MB_OK | MB_ICONINFORMATION);
             }
             FillHostBuilds();
         }
@@ -2538,7 +2541,20 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         std::unique_ptr<AppCheck> c(reinterpret_cast<AppCheck*>(lp));
         g_appChecking = false;
         // the launcher: the same question as its Check for updates button; No means not again for that version
-        if (c->launcher.error.empty() && c->launcher.newer) {
+        // While the game runs nothing pops up (it would take the game's focus): the log says it, the next check asks.
+        const bool playing = g_ui.run.proc || Installer::GameRunning();
+        if (c->launcher.error.empty() && c->launcher.newer && IniGet(L"launcher", L"auto_install") == L"1") {
+            if (playing || g_prep.active || g_dl.active || g_keys.wnd) {
+                PlayLog(F(L"Chiev Launcher %1 is out: it installs itself when the game is closed.", Widen(c->launcher.version)));
+            } else {
+                PlayLog(F(L"Chiev Launcher %1 is out: installing it (Settings: Install launcher updates by itself) ...", Widen(c->launcher.version)));
+                auto* f = new Fetch;
+                f->rel = c->launcher;
+                RunThread(FetchThread, f);
+            }
+        } else if (c->launcher.error.empty() && c->launcher.newer && playing) {
+            PlayLog(F(L"Chiev Launcher %1 is out (you have %2). Check for updates on the Install page installs it.", Widen(c->launcher.version), CHIEV_VERSION_W));
+        } else if (c->launcher.error.empty() && c->launcher.newer) {
             if (IniGet(L"launcher", L"skip") != Widen(c->launcher.version)) {
                 PlayLog(F(L"Chiev Launcher %1 is out (you have %2).", Widen(c->launcher.version), CHIEV_VERSION_W));
                 IniSet(L"launcher", L"skip", Widen(c->launcher.version));  // asked once; Yes replaces this launcher anyway
@@ -2548,7 +2564,7 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         // the menu in the game
         const std::wstring game = CurrentGame(), have = InstalledMenu();
         if (c->menu.error.empty() && IsGameDir(game) && IsFile(Join(game, L"shvi\\plugins\\trainer.asi")) &&
-            (have.empty() || NewerVersion(c->menu.tag, Narrow(have))) && IniGet(L"menu", L"skip") != Widen(c->menu.tag)) {
+            (have.empty() || NewerVersion(c->menu.tag, Narrow(have))) && IniGet(L"menu", L"skip") != Widen(c->menu.tag) && !playing) {
             const std::wstring tag = Widen(c->menu.tag);
             const std::wstring out = have.empty() ? F(L"Chiev VI menu %1 is out.", tag) : F(L"Chiev VI menu %1 is out (you have %2).", tag, have);
             PlayLog(out);
@@ -2757,6 +2773,13 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (i >= 0 && i < kLanguageCount && i != g_lang) {
                 IniSet(L"launcher", L"language", kLanguages[i].code);
                 ApplyLanguage(static_cast<int>(i));
+            }
+        } else if (id == IDC_AUTOUPD && code == BN_CLICKED) {
+            const bool on = SendMessageW(GetDlgItem(wnd, IDC_AUTOUPD), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            IniSet(L"launcher", L"auto_install", on ? L"1" : L"0");
+            if (on && IniGet(L"launcher", L"check_at_start", L"1") != L"1") {
+                IniSet(L"launcher", L"check_at_start", L"1");  // it needs the check to find them
+                SendMessageW(GetDlgItem(wnd, IDC_AUTOCHECK), BM_SETCHECK, BST_CHECKED, 0);
             }
         } else if (id == IDC_AUTOCHECK && code == BN_CLICKED) {
             IniSet(L"launcher", L"check_at_start", SendMessageW(GetDlgItem(wnd, IDC_AUTOCHECK), BM_GETCHECK, 0, 0) == BST_CHECKED ? L"1" : L"0");
