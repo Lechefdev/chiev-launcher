@@ -15,7 +15,7 @@ enum : int {
     IDC_PLAYLOG = 300,
     IDC_DOWNLOAD = 330, IDC_HAVEIT,
     IDC_HOSTVER = 340, IDC_HOSTUPD, IDC_HOSTGET, IDC_HOSTUPDNOTE, IDC_VERPICK, IDC_SAVEPICK, IDC_AUTOCHECK,
-    IDC_LANG = 350, IDC_KEYS,
+    IDC_LANG = 350, IDC_KEYS, IDC_PREP,
     IDC_SEL = 320,  // + picker (profile, version, console, upscaler, resolution, save)
 };
 #include "store.inc"
@@ -35,6 +35,8 @@ constexpr UINT WM_APP_MODREL = WM_APP + 8;   // lParam: HostRelease* (a store mo
 constexpr UINT WM_APP_MODDONE = WM_APP + 9;  // lParam: ModDone*
 constexpr UINT WM_APP_HOSTCHECK = WM_APP + 10;  // wParam: host index, lParam: HostRelease* (Check for updates)
 constexpr UINT WM_APP_APPCHECK = WM_APP + 12;  // lParam: AppCheck* (the launcher's and the menu's newest releases)
+constexpr UINT WM_APP_PREP = WM_APP + 13;      // wParam: done, lParam: total (Prepare shaders)
+constexpr UINT WM_APP_PREPDONE = WM_APP + 14;  // wParam: exit code, lParam: std::wstring* (a line to show)
 constexpr UINT WM_APP_AGILITY = WM_APP + 11;   // lParam: std::wstring* (empty: Microsoft's D3D12 runtime is in)
 struct ModDone {
     std::vector<std::wstring> placed;
@@ -784,10 +786,74 @@ void ShowPage(int p) {
     if (p == kSettings) SetWindowTextW(g_ui.gameNote, F(L"Game folder: %1   (change it on the Install page)", CurrentGame()).c_str());
     RedrawWindow(g_ui.wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
+// Prepare shaders (Play page): one at a time, in a thread; the game can't start meanwhile.
+struct PrepJob {
+    bool active = false;
+    int host = -1;
+    unsigned done = 0, total = 0;
+    std::atomic<bool> cancel{false};
+    Profile prof;
+    std::wstring exe, game;
+    std::string lastLine;
+    bool unknown = false;
+} g_prep;
+DWORD WINAPI PrepThread(void*) {
+    std::wstring err;
+    const int code = PrepareShaders(
+        g_prep.prof, g_prep.exe, g_prep.game, &g_prep.cancel,
+        [](unsigned a, unsigned b) { PostMessageW(g_ui.wnd, WM_APP_PREP, a, b); },
+        [](const std::string& l) {
+            std::string low = l;
+            for (char& c : low) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+            if (low.find("unrecognized subcommand") != std::string::npos || low.find("unexpected argument") != std::string::npos)
+                g_prep.unknown = true;
+            g_prep.lastLine = l;
+        },
+        err);
+    PostMessageW(g_ui.wnd, WM_APP_PREPDONE, static_cast<WPARAM>(code), reinterpret_cast<LPARAM>(new std::wstring(err)));
+    return 0;
+}
+void StartPrep() {
+    if (g_prep.active) {
+        if (MsgBox(g_ui.wnd, T(L"Stop preparing shaders? What is done so far is kept."), MB_YESNO | MB_ICONQUESTION) == IDYES) g_prep.cancel = true;
+        return;
+    }
+    if (g_ui.run.proc || Installer::GameRunning()) { PlayLog(T(L"Close the game first: shaders are prepared while it is not running.")); return; }
+    const std::wstring game = CurrentGame(), exe = CurrentHostExe();
+    if (!IsGameDir(game)) { PlayLog(T(L"Pick your game folder first.")); ShowPage(kInstall); return; }
+    if (exe.empty()) { PlayLog(F(L"Pick the program of %1 first.", HostLabel(g_ui.host))); return; }
+    if (MsgBox(g_ui.wnd, F(L"Prepare the shaders of %1 now? It uses your processor and graphics card for a while (often 10 to 40 minutes the first time), so the game does not stop to build them later. You can stop it any time.", HostLabel(g_ui.host)),
+               MB_YESNO | MB_ICONQUESTION) != IDYES)
+        return;
+    UiToProfile();
+    g_prep.prof = g_ui.cur;
+    g_prep.exe = exe;
+    g_prep.game = game;
+    g_prep.host = g_ui.host;
+    g_prep.done = g_prep.total = 0;
+    g_prep.cancel = false;
+    g_prep.unknown = false;
+    g_prep.lastLine.clear();
+    g_prep.active = true;
+    PlayLog(F(L"Preparing the shaders of %1 ... (its log: chiev-prepare.log beside it)", HostLabel(g_ui.host)));
+    RunThread(PrepThread, nullptr);
+    RefreshPlay();
+}
 void RefreshPlay() {
     HWND play = GetDlgItem(g_ui.wnd, IDC_PLAY), stop = GetDlgItem(g_ui.wnd, IDC_STOP);
     const bool running = g_ui.run.proc != nullptr;
     if (g_ui.page == kPlay) ShowWindow(stop, running ? SW_SHOW : SW_HIDE);
+    {
+        HWND prep = GetDlgItem(g_ui.wnd, IDC_PREP);
+        if (g_ui.page == kPlay) ShowWindow(prep, !running && !CurrentHostExe().empty() ? SW_SHOW : SW_HIDE);
+        std::wstring t = std::wstring(L"\x26A1  ") + T(L"PREPARE SHADERS");
+        if (g_prep.active) {
+            wchar_t pct[16];
+            swprintf_s(pct, L"%u%%", g_prep.total ? g_prep.done * 100 / g_prep.total : 0);
+            t = g_prep.total ? F(L"STOP (%1)", pct) : std::wstring(T(L"STOP"));
+        }
+        SetWindowTextW(prep, t.c_str());
+    }
     SetWindowTextW(play, running ? T(L"RUNNING") : T(L"PLAY"));
     EnableWindow(play, !running);
     const bool missing = !running && CurrentHostExe().empty();
@@ -811,6 +877,11 @@ void RefreshPlay() {
         g_ui.status_ = all > 0 ? F(L"DOWNLOADING %1%  (%2 OF %3 MB)", pct, a, b) : std::wstring(T(L"ASKING GITHUB FOR THE LATEST RELEASE..."));
         g_ui.statusColor = kCyan;
     } else if (running) { g_ui.status_ = T(L"RUNNING"); g_ui.statusColor = kCyan; }
+    else if (g_prep.active) {
+        g_ui.status_ = g_prep.total ? F(L"PREPARING SHADERS: %1 OF %2", std::to_wstring(g_prep.done), std::to_wstring(g_prep.total))
+                                    : std::wstring(T(L"PREPARING SHADERS: LOOKING FOR THEM IN THE GAME FILES..."));
+        g_ui.statusColor = kCyan;
+    }
     else if (missing) { g_ui.status_ = canGet ? T(L"NOT ON THIS PC YET: PRESS DOWNLOAD") : T(L"NOT ON THIS PC YET: PRESS I HAVE IT AND PICK ITS PROGRAM"); g_ui.statusColor = kOrange; }
     else if (!IsGameDir(CurrentGame())) { g_ui.status_ = T(L"PICK YOUR GAME FOLDER ON THE INSTALL PAGE"); g_ui.statusColor = kCoral; }
     else if (CurrentHostExe().empty()) { g_ui.status_ = T(L"PICK THIS HOST'S PROGRAM IN SETTINGS"); g_ui.statusColor = kCoral; }
@@ -855,6 +926,7 @@ void AskCarryMods(const std::wstring& before, const std::wstring& now, const std
 // ------------------------------------------------------------------ play
 void Play() {
     if (g_ui.run.proc) return;
+    if (g_prep.active) { PlayLog(T(L"Shaders are being prepared: wait for it to finish, or press STOP.")); return; }
     if (Installer::GameRunning()) { PlayLog(T(L"The game is already running: close it first.")); return; }
     const std::wstring game = CurrentGame();
     if (!IsGameDir(game)) { PlayLog(T(L"Pick your game folder first.")); ShowPage(kInstall); return; }
@@ -1884,7 +1956,7 @@ void DrawButton(const DRAWITEMSTRUCT* d) {
                 Gdiplus::Pen pen(Gc(kPink, 200), 1.f);
                 g.DrawPath(&pen, &p);
             }
-            if (id == IDC_GOSETTINGS || id == IDC_STOP || id == IDC_HAVEIT) font = g_ui.bold;
+            if (id == IDC_GOSETTINGS || id == IDC_STOP || id == IDC_HAVEIT || id == IDC_PREP) font = g_ui.bold;
         }
     }
     SetBkMode(dc, TRANSPARENT);
@@ -1990,6 +2062,7 @@ void BuildPages() {
     Make(L"BUTTON", L"PLAY", BS_DEFPUSHBUTTON | WS_TABSTOP, 240, 496, 200, 48, IDC_PLAY);
     Make(L"BUTTON", L"\x2699  SETTINGS", BS_PUSHBUTTON | WS_TABSTOP, 450, 496, 150, 48, IDC_GOSETTINGS);
     Make(L"BUTTON", L"STOP GAME", BS_PUSHBUTTON | WS_TABSTOP, 610, 496, 120, 48, IDC_STOP);
+    Make(L"BUTTON", L"\x26A1  PREPARE SHADERS", BS_PUSHBUTTON | WS_TABSTOP, 610, 496, 190, 48, IDC_PREP);
 
     // MODS
     g_page = kMods;
@@ -2498,6 +2571,25 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
+    case WM_APP_PREP:
+        g_prep.done = static_cast<unsigned>(wp);
+        g_prep.total = static_cast<unsigned>(lp);
+        RefreshPlay();
+        return 0;
+    case WM_APP_PREPDONE: {
+        std::unique_ptr<std::wstring> err(reinterpret_cast<std::wstring*>(lp));
+        const int code = static_cast<int>(wp);
+        const bool cancelled = g_prep.cancel;
+        g_prep.active = false;
+        const std::wstring who = g_prep.host >= 0 ? HostLabel(g_prep.host) : L"";
+        if (!err->empty()) PlayLog(F(L"Prepare shaders: %1", *err));
+        else if (g_prep.unknown) PlayLog(F(L"%1 has no Prepare shaders of its own: it builds them while you play, the first time each is needed.", who));
+        else if (cancelled) PlayLog(T(L"Stopped. The shaders prepared so far are kept; press Prepare shaders again to go on."));
+        else if (code == 0) PlayLog(F(L"Shaders of %1 ready (%2). The game starts without stopping to build them.", who, std::to_wstring(g_prep.total)));
+        else PlayLog(F(L"Prepare shaders stopped with code %1: %2 (see chiev-prepare.log beside the host).", std::to_wstring(code), Widen(g_prep.lastLine)));
+        RefreshPlay();
+        return 0;
+    }
     case WM_APP_AGILITY: {
         std::unique_ptr<std::wstring> res(reinterpret_cast<std::wstring*>(lp));
         g_agilityBusy = false;
@@ -2754,6 +2846,8 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             IniSet(L"launcher", L"picture", L"");
             SetWindowTextW(g_ui.bgPath, L"");
             LoadPicture();
+        } else if (id == IDC_PREP) {
+            StartPrep();
         } else if (id == IDC_KEYS) {
             OpenKeys();
         } else if (id == IDC_MREFRESH) {

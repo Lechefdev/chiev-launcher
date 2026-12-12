@@ -276,7 +276,8 @@ struct Launched {
     std::wstring log, game;
 };
 // Sets the profile's variables in this process (the game inherits them) and starts the host. Empty when it started.
-std::wstring StartGame(const Profile& p, const std::wstring& hostExe, const std::wstring& game, Launched* out) {
+// Sets the profile's variables in this process: the host started next (the game, or Prepare shaders) inherits them.
+void SetGameEnv(const Profile& p, const std::wstring& hostExe, const std::wstring& game) {
     auto set = [](const wchar_t* k, const std::wstring& v) { SetEnvironmentVariableW(k, v.empty() ? nullptr : v.c_str()); };
     set(L"LARP_RESOLUTION", p.s.res);
     set(L"LARP_DISPLAY_MODE", p.s.display);
@@ -313,6 +314,9 @@ std::wstring StartGame(const Profile& p, const std::wstring& hostExe, const std:
         const std::size_t eq = kv.find(L'=');
         if (eq != std::wstring::npos && eq > 0) set(kv.substr(0, eq).c_str(), kv.substr(eq + 1));
     }
+}
+std::wstring StartGame(const Profile& p, const std::wstring& hostExe, const std::wstring& game, Launched* out) {
+    SetGameEnv(p, hostExe, game);
     const std::wstring log = LaunchLog(hostExe);
     if (IsFile(log)) CopyFileW(log.c_str(), (Join(Parent(hostExe), L"chiev-launch.prev.log")).c_str(), FALSE);
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
@@ -339,6 +343,80 @@ std::wstring StartGame(const Profile& p, const std::wstring& hostExe, const std:
     out->log = log;
     out->game = game;
     return {};
+}
+// Prepare shaders: the host's own "prepare-shaders <game> --pipelines" (VODKA and larp builds that have it), with the same
+// settings as PLAY, so the first start does not stop to build them. It prints "PROGRESS done/total" (or "programs N
+// translated of M"); onLine gets each line, onProgress the numbers. Returns the exit code, or -1 when it could not start
+// (err says why). *cancel set to true stops it. Its output is also in chiev-prepare.log beside the host.
+int PrepareShaders(const Profile& p, const std::wstring& hostExe, const std::wstring& game, std::atomic<bool>* cancel,
+                   const std::function<void(unsigned, unsigned)>& onProgress, const std::function<void(const std::string&)>& onLine,
+                   std::wstring& err) {
+    SetGameEnv(p, hostExe, game);
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) {
+        err = ErrorText(GetLastError());
+        return -1;
+    }
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si{sizeof(si)};
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    PROCESS_INFORMATION pi{};
+    std::wstring cmd = L"\"" + hostExe + L"\" prepare-shaders \"" + game + L"\" --pipelines";
+    const std::wstring dir = Parent(hostExe);
+    const BOOL ok = CreateProcessW(hostExe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+                                   nullptr, dir.c_str(), &si, &pi);
+    const DWORD e = GetLastError();
+    CloseHandle(wr);
+    if (!ok) {
+        CloseHandle(rd);
+        err = F(L"could not start %1: %2", hostExe, ErrorText(e));
+        return -1;
+    }
+    CloseHandle(pi.hThread);
+    HANDLE log = CreateFileW(Join(dir, L"chiev-prepare.log").c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+    std::string pending;
+    char buf[4096];
+    for (;;) {
+        DWORD avail = 0;
+        if (!PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr)) break;  // the host closed its end: done
+        if (cancel && *cancel) {
+            TerminateProcess(pi.hProcess, 1);
+            break;
+        }
+        if (!avail) {
+            if (WaitForSingleObject(pi.hProcess, 100) == WAIT_OBJECT_0) {
+                if (!PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) || !avail) break;
+            } else continue;
+        }
+        DWORD got = 0;
+        if (!ReadFile(rd, buf, sizeof(buf), &got, nullptr) || !got) break;
+        if (log != INVALID_HANDLE_VALUE) {
+            DWORD put = 0;
+            WriteFile(log, buf, got, &put, nullptr);
+        }
+        pending.append(buf, got);
+        std::size_t nl;
+        while ((nl = pending.find_first_of("\r\n")) != std::string::npos) {
+            std::string line = pending.substr(0, nl);
+            pending.erase(0, nl + 1);
+            if (line.empty()) continue;
+            unsigned a = 0, b = 0;
+            if (sscanf_s(line.c_str(), "PROGRESS %u/%u", &a, &b) == 2 || sscanf_s(line.c_str(), "programs %u translated of %u", &a, &b) == 2) {
+                if (b) onProgress(std::min(a, b), b);
+            } else onLine(line);
+        }
+    }
+    WaitForSingleObject(pi.hProcess, 5000);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(rd);
+    if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
+    return static_cast<int>(code);
 }
 // The last lines of the log worth showing after the game closed: errors first, else the last few.
 std::vector<std::wstring> LogTail(const std::wstring& log, std::size_t lines) {
