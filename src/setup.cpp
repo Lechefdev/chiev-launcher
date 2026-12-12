@@ -1070,12 +1070,14 @@ int RunHeadless(int argc, wchar_t** argv) {
 
 }  // namespace
 
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     const bool updated = argv && argc == 2 && std::wstring(argv[1]) == L"--updated";
-    const int rc = argv && argc > 1 && !updated ? RunHeadless(argc, argv) : RunWindow(inst, show, updated);
+    g_showWelcome = argv && argc == 2 && std::wstring(argv[1]) == L"--welcome";  // the first-start window again
+    const int rc = argv && argc > 1 && !updated && !g_showWelcome ? RunHeadless(argc, argv) : RunWindow(inst, show, updated);
     if (argv) LocalFree(argv);
     CoUninitialize();
     return rc;

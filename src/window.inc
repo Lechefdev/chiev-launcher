@@ -2231,6 +2231,7 @@ void BuildPages() {
 }
 
 #include "keys.inc"
+#include "welcome.inc"
 LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
@@ -2277,6 +2278,12 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         PostMessageW(wnd, WM_APP_SEARCH, 0, 0);
         SetTimer(wnd, kUpdTimer, 6 * 60 * 60 * 1000, nullptr);
         if (IniGet(L"launcher", L"auto_install") == L"1") SendMessageW(GetDlgItem(wnd, IDC_AUTOUPD), BM_SETCHECK, BST_CHECKED, 0);
+        // The first start (no host on this PC yet): the three-step welcome. Players who have a host never see it.
+        if (g_showWelcome) OpenWelcome();
+        else if (IniGet(L"launcher", L"setup_done").empty()) {
+            if (AnyHostHere()) IniSet(L"launcher", L"setup_done", L"1");
+            else OpenWelcome();
+        }
         if (IniGet(L"launcher", L"check_at_start", L"1") == L"1") {
             SendMessageW(GetDlgItem(wnd, IDC_AUTOCHECK), BM_SETCHECK, BST_CHECKED, 0);
             StartUpdateCheck();
