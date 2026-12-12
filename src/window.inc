@@ -59,7 +59,7 @@ constexpr COLORREF kBlack = RGB(0x08, 0x07, 0x0E), kBg = RGB(0x12, 0x0E, 0x1C), 
                    kLine = RGB(0x3A, 0x2E, 0x55), kText = RGB(0xEE, 0xEC, 0xF8), kDim = RGB(0x9A, 0x94, 0xB0), kPink = RGB(0xFF, 0x2D, 0x95),
                    kOrange = RGB(0xFF, 0x9F, 0x43), kCoral = RGB(0xFF, 0x5E, 0x6E), kCyan = RGB(0x2D, 0xE2, 0xD6), kGreen = RGB(0x3D, 0xDC, 0x84);
 constexpr COLORREF kHostColor[] = {kPink, kOrange, kCyan, RGB(0x1E, 0x96, 0xFF), RGB(0x9B, 0x5C, 0xFF), kGreen};
-constexpr wchar_t kWhatsNew[] = L"Remove mods: REMOVE on installed Store mods, or right-click a mod in My Mods. Files go to the Recycle Bin.";
+constexpr wchar_t kWhatsNew[] = L"Finds VODKA 0.6 installed by its own setup and puts Chiev VI in it, so F4 works. Remove mods from the Store or My Mods.";
 
 struct Fetch {
     Release rel;
@@ -309,6 +309,7 @@ int HostIndex(const std::wstring& id) {
 std::wstring HostExePath(int h) {
     std::wstring v = HostExe(kHosts[h].id);
     if (v.empty() && h == 0) v = g_ui.ins.KnownLarp(CurrentGame());
+    if (ResolveLarp(v).empty() && !wcscmp(kHosts[h].id, L"vodka")) v = InstalledVodka();  // VODKA's own setup
     return v;
 }
 std::wstring CurrentHostExe() { return ResolveLarp(HostExePath(g_ui.host)); }
@@ -362,6 +363,11 @@ std::vector<HostBuild> HostBuilds(int h) {
         for (const auto& dir : SubDirs(root))
             if (const std::wstring exe = FindExe(dir, Split(src->exes, L';')); !exe.empty())
                 add(exe, Leaf(dir) + L"  (downloaded)", VersionIn(Leaf(dir)));
+    }
+    if (!wcscmp(kHosts[h].id, L"vodka")) {
+        std::wstring ver;
+        if (const std::wstring exe = InstalledVodka(&ver); !exe.empty())
+            add(exe, L"VODKA " + (ver.empty() ? std::wstring() : ver + L" ") + L"(installed by its setup)", ver);
     }
     std::vector<std::wstring> picked = Split(IniGet(L"host builds", kHosts[h].id), L'|');
     picked.push_back(HostExePath(h));
@@ -737,6 +743,7 @@ void Play() {
     if (!IsGameDir(game)) { PlayLog(L"Pick your game folder first."); ShowPage(kInstall); return; }
     const std::wstring exe = CurrentHostExe();
     if (exe.empty()) { PlayLog(std::wstring(L"Pick the program of ") + kHosts[g_ui.host].label + L" first."); ShowPage(kSettings); return; }
+    if (const std::wstring put = EnsureCore(g_ui.ins, exe, game); !put.empty()) PlayLog(put);
     {
         std::vector<std::wstring> menus;
         for (const Mod& m : FindMods(g_ui.ins, exe, game))
@@ -1892,6 +1899,7 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_ui.updated)
             AppendLog(Kind::Ok, L"Updated to Chiev VI " CHIEV_VERSION_W L". Close the game if it runs, then press Install to put this version in it.", nullptr);
         PlayLog(L"Chiev VI launcher " CHIEV_VERSION_W L" ready. It only goes online when you press Download, Install or Check for updates.");
+        if (const std::wstring put = EnsureCore(g_ui.ins, InstalledVodka(), CurrentGame()); !put.empty()) PlayLog(put);  // VODKA's setup folder
         ShowPage(g_ui.updated ? kInstall : kPlay);
         PostMessageW(wnd, WM_APP_SEARCH, 0, 0);
         if (IniGet(L"launcher", L"check_at_start") == L"1") {

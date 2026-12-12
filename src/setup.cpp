@@ -1015,6 +1015,11 @@ int RunHeadless(int argc, wchar_t** argv) {
             ok = RemoveStoreMod(ins, ResolveLarp(larp), mod, &n, &err);
             Headless::Sink(ok ? Kind::Ok : Kind::Error, ok ? L"removed " + std::to_wstring(n) : err, &h);
         }
+    } else if (action == L"ensure-core") {  // puts Chiev VI's core in the host given (or VODKA's setup folder) if it lacks it
+        const std::wstring exe = larp.empty() ? InstalledVodka() : ResolveLarp(larp);
+        const std::wstring put = EnsureCore(ins, exe, game.empty() ? ins.KnownGame() : game);
+        Headless::Sink(Kind::Info, L"host: " + exe + L"\r\n" + (put.empty() ? L"nothing to do" : put), &h);
+        ok = true;
     } else if (action == L"uninstall") ok = ins.Uninstall(game, larp);
     else if (action == L"check") ok = ins.Check(game.empty() ? ins.KnownGame() : game, larp);
     else ok = ins.Install(game, larp);

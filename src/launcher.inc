@@ -940,6 +940,50 @@ std::vector<std::wstring> InstallStoreMod(const Installer& ins, const std::wstri
     return {};
 }
 
+// ------------------------------------------------------------------ hosts installed by their own setup
+// VODKA 0.6.0 and newer come with a Windows setup that installs into %LOCALAPPDATA%\VODKA (HKCU\Software\VODKA
+// InstallDir; its version in the Uninstall entry). Its own updater keeps that folder current.
+std::wstring RegText(HKEY root, const wchar_t* key, const wchar_t* value) {
+    wchar_t b[1024] = {};
+    DWORD n = sizeof(b);
+    if (RegGetValueW(root, key, value, RRF_RT_REG_SZ, nullptr, b, &n) != ERROR_SUCCESS) return {};
+    return b;
+}
+std::wstring InstalledVodka(std::wstring* version = nullptr) {
+    std::wstring dir = RegText(HKEY_CURRENT_USER, L"Software\\VODKA", L"InstallDir");
+    if (dir.empty() || !IsFile(Join(dir, L"vodka.exe"))) dir = Join(KnownFolder(FOLDERID_LocalAppData), L"VODKA");
+    if (!IsFile(Join(dir, L"vodka.exe"))) return {};
+    if (version) *version = RegText(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VODKA", L"DisplayVersion");
+    return Join(dir, L"vodka.exe");
+}
+// Chiev VI installed in the game but its core missing from the host about to run (a new VODKA folder, a new build):
+// the core's copy kept in <game>\shvi goes into the host's mods folder. Returns what was done, empty if nothing.
+// A core the player switched off (.off) counts as there.
+std::wstring EnsureCore(const Installer& ins, const std::wstring& hostExe, const std::wstring& game) {
+    if (hostExe.empty() || !IsGameDir(game) || (!ins.force && Installer::GameRunning())) return {};
+    const std::wstring src = Join(game, L"shvi\\shvi_core.dll");
+    if (!IsFile(Join(game, L"shvi\\plugins\\trainer.asi")) || !IsFile(src)) return {};
+    const std::wstring dst = Join(Parent(hostExe), L"mods");
+    // VODKA reads only the mods folder beside its program; larp and the others read all of ModsFolders
+    const std::vector<std::wstring> folders = Lower(Leaf(hostExe)) == L"vodka.exe" ? std::vector<std::wstring>{dst} : ins.ModsFolders(hostExe);
+    std::string want, have;
+    if (!ReadAll(src, want)) return {};
+    for (const auto& f : folders) {
+        if (IsFile(Join(f, L"shvi_core.dll.off"))) return {};
+        const std::wstring core = Join(f, L"shvi_core.dll");
+        if (!IsFile(core)) continue;
+        if (ReadAll(core, have) && have == want) return {};
+        // an older core than the menu installed in the game (Install put the new one in another host): bring it up
+        if (!CopyFileW(src.c_str(), core.c_str(), FALSE)) return L"The Chiev VI core in " + f + L" is older than the menu and could not be replaced: " + ErrorText(GetLastError()) + L".";
+        return L"The Chiev VI core in " + f + L" was older than the menu: updated.";
+    }
+    MakeDirs(dst);
+    if (!CopyFileW(src.c_str(), Join(dst, L"shvi_core.dll").c_str(), FALSE))
+        return L"Chiev VI isn't in " + Parent(hostExe) + L" and could not be put there: " + ErrorText(GetLastError()) + L". Press Install on the Install page.";
+    WriteText(Join(dst, L"shvi-game-dir.txt"), game);
+    return L"Chiev VI wasn't in " + Parent(hostExe) + L" yet: its core is now in " + dst + L" (F4 in game).";
+}
+
 // ------------------------------------------------------------------ Store removals
 // Each install writes the files it put down to %LOCALAPPDATA%\Chiev VI\store\installed\<mod>.txt. For a mod installed
 // before that list existed (launcher 1.0.1), the list is worked out from the copy kept in store\dl\<mod>: a file of the
