@@ -315,6 +315,7 @@ void SetGameEnv(const Profile& p, const std::wstring& hostExe, const std::wstrin
     }
     set(L"LARP_UPSCALER_SCALE", scale);
     set(L"LARP_GAME_DIR", game);
+    set(L"VICTORY_GAME_DIR", game);  // VIctory builds
     // A dlss folder beside the host (VODKA's downloader puts DLSS and Ray Reconstruction there) wins over the shared one.
     static const std::wstring dlssBefore = Env(L"LARP_DLSS_PATH");
     const std::wstring ownDlss = Join(Parent(hostExe), L"dlss");
@@ -336,14 +337,32 @@ void SetGameEnv(const Profile& p, const std::wstring& hostExe, const std::wstrin
         if (eq != std::wstring::npos && eq > 0) set(kv.substr(0, eq).c_str(), kv.substr(eq + 1));
     }
 }
+// LoadLibraryW(dll) in another process of the player's (a host the launcher just started, still suspended), waited for.
+bool LoadInto(HANDLE proc, const std::wstring& dll) {
+    const SIZE_T bytes = (dll.size() + 1) * sizeof(wchar_t);
+    void* mem = VirtualAllocEx(proc, nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!mem) return false;
+    bool ok = WriteProcessMemory(proc, mem, dll.c_str(), bytes, nullptr) != 0;
+    const auto load = reinterpret_cast<LPTHREAD_START_ROUTINE>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "LoadLibraryW"));
+    HANDLE t = ok && load ? CreateRemoteThread(proc, nullptr, 0, load, mem, 0, nullptr) : nullptr;
+    DWORD code = 0;
+    if (t) {
+        ok = WaitForSingleObject(t, 30000) == WAIT_OBJECT_0 && GetExitCodeThread(t, &code) && code != 0;
+        CloseHandle(t);
+    } else ok = false;
+    VirtualFreeEx(proc, mem, 0, MEM_RELEASE);
+    return ok;
+}
 std::wstring StartGame(const Profile& p, const std::wstring& hostExe, const std::wstring& game, Launched* out) {
     SetGameEnv(p, hostExe, game);
     const std::wstring log = LaunchLog(hostExe);
     if (IsFile(log)) CopyFileW(log.c_str(), (Join(Parent(hostExe), L"chiev-launch.prev.log")).c_str(), FALSE);
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE out_ = CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    std::wstring cmd = L"\"" + hostExe + L"\" run \"" + Join(game, kExeName) + L"\" --execute --console " + p.s.console + L" --stream-budget " +
-                       std::to_wstring(p.s.budget);
+    // VIctory builds (VIctory-bogdy's victory.exe / victory-amd.exe) have no --stream-budget and no mods folder.
+    const bool victory = Lower(Leaf(hostExe)).rfind(L"victory", 0) == 0;
+    std::wstring cmd = L"\"" + hostExe + L"\" run \"" + Join(game, kExeName) + L"\" --execute --console " + p.s.console;
+    if (!victory) cmd += L" --stream-budget " + std::to_wstring(p.s.budget);
     STARTUPINFOW si{sizeof(si)};
     if (out_ != INVALID_HANDLE_VALUE) {
         si.dwFlags = STARTF_USESTDHANDLES;
@@ -353,10 +372,19 @@ std::wstring StartGame(const Profile& p, const std::wstring& hostExe, const std:
     }
     PROCESS_INFORMATION pi{};
     const std::wstring dir = Parent(hostExe);
-    const BOOL ok = CreateProcessW(hostExe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &si, &pi);
+    const BOOL ok = CreateProcessW(hostExe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | (victory ? CREATE_SUSPENDED : 0),
+                                   nullptr, dir.c_str(), &si, &pi);
     const DWORD e = GetLastError();
     if (out_ != INVALID_HANDLE_VALUE) CloseHandle(out_);
     if (!ok) return F(L"could not start %1: %2", hostExe, ErrorText(e));
+    if (victory) {
+        // No mods folder to start Chiev VI from: load its core into the host before it runs. The core then waits for
+        // the host to map the title (victory-image-*.dll), as it does in larp's mods folder.
+        const std::wstring core = Join(game, L"shvi\\shvi_core.dll");
+        if (IsFile(core) && IsFile(Join(game, L"shvi\\plugins\\trainer.asi")) && !LoadInto(pi.hProcess, core))
+            OutputDebugStringW(L"chiev launcher: could not load shvi_core.dll into the VIctory host\n");
+        ResumeThread(pi.hThread);
+    }
     CloseHandle(pi.hThread);
     out->proc = pi.hProcess;
     out->startTick = GetTickCount();
