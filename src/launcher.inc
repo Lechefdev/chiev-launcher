@@ -30,7 +30,9 @@ struct HostKind {
 constexpr HostKind kHosts[] = {{L"larp", L"larp (LarpCity)", L"LC"},   {L"neo", L"LarpCity Neo", L"NEO"},
                                {L"vodka", L"VODKA", L"VK"},             {L"larpamd", L"larp-amd", L"AMD"},
                                {L"minixs", L"MiniXS", L"XS"},
-                               {L"bogdy", L"VIctory-bogdy", L"VB"},     {L"other", N(L"Another larp-based host"), L"+"}};
+                               {L"bogdy", L"VIctory-bogdy", L"VB"},     {L"clancy", L"Clancy", L"CL"},
+                               {L"mothercore", L"mothercore", L"MC"},   {L"funk", L"funk-larp", L"FK"},
+                               {L"cnf", L"larp (CNF build)", L"CNF"},   {L"other", N(L"Another larp-based host"), L"+"}};
 // Resolution choices, by shape. Wider than 16:9 turns on the host's built-in VI-Ultrawide (see StartGame).
 constexpr const wchar_t* kResolutions[] = {L"1280x720",  L"1600x900",  L"1920x1080", L"2560x1440", L"3840x2160",  // 16:9
                                            L"1920x1200", L"2560x1600",                                         // 16:10
@@ -286,7 +288,14 @@ struct Launched {
 // Sets the profile's variables in this process (the game inherits them) and starts the host. Empty when it started.
 // Sets the profile's variables in this process: the host started next (the game, or Prepare shaders) inherits them.
 void SetGameEnv(const Profile& p, const std::wstring& hostExe, const std::wstring& game) {
-    auto set = [](const wchar_t* k, const std::wstring& v) { SetEnvironmentVariableW(k, v.empty() ? nullptr : v.c_str()); };
+    // Clancy and mothercore read CLANCY_* / MOTHERCORE_* where larp reads LARP_*: each LARP_ value is set under
+    // their name too (Luna reads LUNA_ and falls back to LARP_ itself).
+    const std::wstring leaf = Lower(Leaf(hostExe));
+    const std::wstring brand = leaf == L"clancy.exe" ? L"CLANCY_" : leaf == L"mothercore.exe" ? L"MOTHERCORE_" : L"";
+    auto set = [&brand](const wchar_t* k, const std::wstring& v) {
+        SetEnvironmentVariableW(k, v.empty() ? nullptr : v.c_str());
+        if (!brand.empty() && wcsncmp(k, L"LARP_", 5) == 0) SetEnvironmentVariableW((brand + (k + 5)).c_str(), v.empty() ? nullptr : v.c_str());
+    };
     set(L"LARP_RESOLUTION", p.s.res);
     set(L"LARP_DISPLAY_MODE", p.s.display);
     // Wider than 16:9 (2560x1080, 3440x1440, 5120x1440): turn on the host's built-in VI-Ultrawide (by outcome), or VODKA
@@ -650,6 +659,12 @@ constexpr HostSource kSources[] = {
     {L"larpamd", "iceboerg00/larp-amd", ".zip", ".zip", L"larp.exe;larp-amd.exe"},
     {L"minixs", "Androtim/MiniXS", "MiniXS.exe", "MiniXS.exe", L"MiniXS.exe"},
     {L"bogdy", "ByBogdy/victory-bogdy", "-windows-x64", "-windows-x64", L"victory.exe;victory-bogdy.exe;larp.exe"},
+    // 2026-12-13, PortWatch's top builds. Clancy and mothercore are larp forks that rename larp's variables
+    // (CLANCY_*, MOTHERCORE_*: SetGameEnv sets those too); funk-larp and the CNF build keep larp's.
+    {L"clancy", "ka1qux/clancy-larp", "Clancy-", "Clancy-", L"clancy.exe"},
+    {L"mothercore", "motherforge/mothercore", "mothercore.exe", "mothercore.exe", L"mothercore.exe"},
+    {L"funk", "funkyraptorzz/funk-larp", "-win64.zip", "-win64.zip", L"larp.exe;funk-larp.exe"},
+    {L"cnf", "build-CNF-larp/larp", "-x64.7z", "-x64.7z", L"larp.exe"},
 };
 const HostSource* SourceOf(const std::wstring& id) {
     for (const auto& s : kSources)
@@ -685,8 +700,9 @@ HostRelease LatestHostRelease(const HostSource& src) {
         if (at == std::string::npos) break;
         std::size_t n = 0;
         const std::string name = JsonString(json, "name", prev, &n);
-        if (n != std::string::npos && n < at && name.find(want) != std::string::npos &&
-            (EndsWith(Lower(Widen(name)), L".zip") || EndsWith(Lower(Widen(name)), L".exe")) && u.rfind("https://github.com/", 0) == 0) {
+        const std::wstring lname = Lower(Widen(name));
+        if (n != std::string::npos && n < at && name.find(want) != std::string::npos && lname.find(L"linux") == std::wstring::npos &&
+            (EndsWith(lname, L".zip") || EndsWith(lname, L".7z") || EndsWith(lname, L".exe")) && u.rfind("https://github.com/", 0) == 0) {
             rel.name = name;
             rel.url = u;
             rel.size = JsonNumber(json, "size", prev, at);
@@ -733,8 +749,8 @@ std::wstring InstallHost(const HostSource& src, const HostRelease& rel, std::ato
     }
     bytes.clear();
     bytes.shrink_to_fit();
-    if (EndsWith(Lower(file), L".zip")) {
-        // Windows' own tar unpacks zip files.
+    if (EndsWith(Lower(file), L".zip") || EndsWith(Lower(file), L".7z")) {
+        // Windows' own tar (libarchive) unpacks zip and 7z files.
         wchar_t sys[MAX_PATH] = {};
         GetSystemDirectoryW(sys, MAX_PATH);
         const std::wstring tar = Join(sys, L"tar.exe");

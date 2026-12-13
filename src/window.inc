@@ -6,7 +6,7 @@ enum : int {
     IDC_GAME = 100, IDC_BROWSE, IDC_STATUS, IDC_LARP, IDC_LARPEXE, IDC_LARPDIR, IDC_LARPSTATUS,
     IDC_INSTALL, IDC_UNINSTALL, IDC_CHECK, IDC_LOG, IDC_CLOSE, IDC_LINK, IDC_UPDATE, IDC_MODMEE,
     IDC_NAV = 200,      // + page
-    IDC_HOSTBTN = 210,  // + host
+    IDC_HOSTBTN = 700,  // + host (up to 40 hosts)
     IDC_PLAY = 220, IDC_STOP, IDC_GOSETTINGS, IDC_PROFILE, IDC_CONSOLE, IDC_UPSCALE, IDC_RES, IDC_LOGBAR,
     IDC_MODLIST = 240, IDC_MREFRESH, IDC_MALLON, IDC_MOPEN,
     IDC_PNAME = 260, IDC_PNEW, IDC_PDELETE, IDC_HOSTEXE, IDC_HOSTPICK, IDC_DISPLAY, IDC_BUDGET, IDC_BUDGETNOTE, IDC_EXPER, IDC_EXTRA,
@@ -23,6 +23,7 @@ enum Page { kPlay, kMods, kStore, kSettings, kSaves, kInstall, kLog, kPages };
 const wchar_t* const kPageTitle[kPages] = {N(L"PLAY"), N(L"MY MODS"), N(L"STORE"), N(L"SETTINGS"), N(L"SAVES"), N(L"INSTALL"), N(L"LOG")};
 constexpr int kNavCount = 6;
 constexpr int kHostCount = static_cast<int>(std::size(kHosts));
+static_assert(kHostCount <= 40, "host buttons use IDC_HOSTBTN .. IDC_HOSTBTN + 39");
 constexpr int kPickers = 6;
 constexpr UINT WM_APP_SEARCH = WM_APP + 1;
 constexpr UINT WM_APP_RELEASE = WM_APP + 2;  // lParam: Release* (the check's answer)
@@ -459,12 +460,17 @@ std::vector<HostBuild> HostBuilds(int h) {
 bool NameIsHost(const std::wstring& id, std::wstring n) {
     n = Lower(n);
     const bool neo = n.find(L"neo") != std::wstring::npos, amd = n.find(L"amd") != std::wstring::npos;
-    if (id == L"larp") return n.rfind(L"larp", 0) == 0 && !neo && !amd;
+    const bool cnf = n.find(L"cnf") != std::wstring::npos;
+    if (id == L"larp") return n.rfind(L"larp", 0) == 0 && !neo && !amd && !cnf;
     if (id == L"neo") return neo;
     if (id == L"vodka") return n.rfind(L"vodka", 0) == 0;
     if (id == L"larpamd") return n.find(L"larp-amd") != std::wstring::npos || n.find(L"larpamd") != std::wstring::npos;
     if (id == L"minixs") return n.find(L"minixs") != std::wstring::npos;
     if (id == L"bogdy") return n.find(L"victory") != std::wstring::npos || n.find(L"bogdy") != std::wstring::npos;
+    if (id == L"clancy") return n.find(L"clancy") != std::wstring::npos;
+    if (id == L"mothercore") return n.find(L"mothercore") != std::wstring::npos;
+    if (id == L"funk") return n.find(L"funk") != std::wstring::npos;
+    if (id == L"cnf") return cnf;
     return false;
 }
 std::vector<std::wstring> NearbyBuilds(int h) {
