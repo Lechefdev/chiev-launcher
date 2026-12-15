@@ -27,12 +27,12 @@ struct HostKind {
 };
 // The larp-based hosts people play on (PortWatch "Works on port" list). Each is started the way larp is:
 // <exe> run <game exe> --execute --console ... --stream-budget ...
-constexpr HostKind kHosts[] = {{L"larp", L"larp (LarpCity)", L"LC"},   {L"neo", L"LarpCity Neo", L"NEO"},
-                               {L"vodka", L"VODKA", L"VK"},             {L"larpamd", L"larp-amd", L"AMD"},
-                               {L"minixs", L"MiniXS", L"XS"},
-                               {L"bogdy", L"VIctory-bogdy", L"VB"},     {L"clancy", L"Clancy", L"CL"},
-                               {L"mothercore", L"mothercore", L"MC"},   {L"funk", L"funk-larp", L"FK"},
-                               {L"cnf", L"larp (CNF build)", L"CNF"},   {L"other", N(L"Another larp-based host"), L"+"}};
+// 2026-12-15: only PortWatch's top builds, in its order (VODKA, vodka-rdna, larp-amd, LarpCity). A profile saved on
+// a host no longer listed (Neo, MiniXS, VIctory-bogdy, Clancy, mothercore, funk-larp, the CNF build) opens on
+// LarpCity (HostIndex); any other build can still be played through "Another larp-based host".
+constexpr HostKind kHosts[] = {{L"vodka", L"VODKA", L"VK"},             {L"vodkardna", L"vodka-rdna", L"RD"},
+                               {L"larpamd", L"larp-amd", L"AMD"},       {L"larp", L"larp (LarpCity)", L"LC"},
+                               {L"other", N(L"Another larp-based host"), L"+"}};
 // Resolution choices, by shape. Wider than 16:9 turns on the host's built-in VI-Ultrawide (see StartGame).
 constexpr const wchar_t* kResolutions[] = {L"1280x720",  L"1600x900",  L"1920x1080", L"2560x1440", L"3840x2160",  // 16:9
                                            L"1920x1200", L"2560x1600",                                         // 16:10
@@ -307,7 +307,7 @@ void SetGameEnv(const Profile& p, const std::wstring& hostExe, const std::wstrin
     }
     // VODKA takes the upscaler mode as a number (0.667), larp as its name.
     std::wstring scale = p.s.upscale;
-    if (Lower(Leaf(hostExe)) == L"vodka.exe") {
+    if (leaf == L"vodka.exe") {
         const std::pair<const wchar_t*, const wchar_t*> nums[] = {{L"ultra quality", L"0.77"}, {L"quality", L"0.667"}, {L"balanced", L"0.58"},
                                                                   {L"performance", L"0.5"}, {L"ultra performance", L"0.34"}};
         for (const auto& [n, v] : nums)
@@ -681,18 +681,11 @@ struct HostSource {
     const wchar_t* exes; // the program to start, first found wins
 };
 constexpr HostSource kSources[] = {
-    {L"larp", "larpcity/larp", "-windows-FULL.zip", "-amd-windows-amd-FULL.zip", L"larp.exe"},
-    {L"neo", "larpcity/larpcity-neo", "-windows-nvidia-FULL.zip", "-windows-amd-FULL.zip", L"larp.exe"},
     {L"vodka", "skuza-oss/vodka", "vodka-win64.zip", "vodka-win64.zip", L"vodka.exe"},
+    // vodka-rdna (VGLALALA): VODKA for Radeon cards. Its program is vodka.exe too, so it is run as VODKA is.
+    {L"vodkardna", "VGLALALA/vodka-rdna", "vodka-rdna-win64.zip", "vodka-rdna-win64.zip", L"vodka.exe"},
     {L"larpamd", "iceboerg00/larp-amd", ".zip", ".zip", L"larp.exe;larp-amd.exe"},
-    {L"minixs", "Androtim/MiniXS", "MiniXS.exe", "MiniXS.exe", L"MiniXS.exe"},
-    {L"bogdy", "ByBogdy/victory-bogdy", "-windows-x64", "-windows-x64", L"victory.exe;victory-bogdy.exe;larp.exe"},
-    // 2026-12-13, PortWatch's top builds. Clancy and mothercore are larp forks that rename larp's variables
-    // (CLANCY_*, MOTHERCORE_*: SetGameEnv sets those too); funk-larp and the CNF build keep larp's.
-    {L"clancy", "ka1qux/clancy-larp", "Clancy-", "Clancy-", L"clancy.exe"},
-    {L"mothercore", "motherforge/mothercore", "mothercore.exe", "mothercore.exe", L"mothercore.exe"},
-    {L"funk", "funkyraptorzz/funk-larp", "-win64.zip", "-win64.zip", L"larp.exe;funk-larp.exe"},
-    {L"cnf", "build-CNF-larp/larp", "-x64.7z", "-x64.7z", L"larp.exe"},
+    {L"larp", "larpcity/larp", "-windows-FULL.zip", "-amd-windows-amd-FULL.zip", L"larp.exe"},
 };
 const HostSource* SourceOf(const std::wstring& id) {
     for (const auto& s : kSources)

@@ -21,7 +21,11 @@ enum : int {
 #include "store.inc"
 enum Page { kPlay, kMods, kStore, kSettings, kSaves, kInstall, kLog, kPages };
 const wchar_t* const kPageTitle[kPages] = {N(L"PLAY"), N(L"MY MODS"), N(L"STORE"), N(L"SETTINGS"), N(L"SAVES"), N(L"INSTALL"), N(L"LOG")};
-constexpr int kNavCount = 6;
+// The tabs along the top. STORY and SIXM both open the Play page: STORY plays the story profile with SixM off,
+// SIXM the roleplay profile with SixM on (see PlayAs).
+constexpr int kNavCount = 7;
+const wchar_t* const kNavTitle[kNavCount] = {N(L"STORY"), N(L"SIXM"), N(L"MY MODS"), N(L"STORE"), N(L"SETTINGS"), N(L"SAVES"), N(L"INSTALL")};
+constexpr int kNavPage[kNavCount] = {kPlay, kPlay, kMods, kStore, kSettings, kSaves, kInstall};
 constexpr int kHostCount = static_cast<int>(std::size(kHosts));
 static_assert(kHostCount <= 40, "host buttons use IDC_HOSTBTN .. IDC_HOSTBTN + 39");
 constexpr int kPickers = 6;
@@ -68,7 +72,7 @@ constexpr COLORREF kBlack = RGB(0x08, 0x07, 0x0E), kBg = RGB(0x12, 0x0E, 0x1C), 
                    kLine = RGB(0x3A, 0x2E, 0x55), kText = RGB(0xEE, 0xEC, 0xF8), kDim = RGB(0x9A, 0x94, 0xB0), kPink = RGB(0xFF, 0x2D, 0x95),
                    kOrange = RGB(0xFF, 0x9F, 0x43), kCoral = RGB(0xFF, 0x5E, 0x6E), kCyan = RGB(0x2D, 0xE2, 0xD6), kGreen = RGB(0x3D, 0xDC, 0x84);
 constexpr COLORREF kHostColor[] = {kPink, kOrange, kCyan, RGB(0x1E, 0x96, 0xFF), RGB(0x9B, 0x5C, 0xFF), kGreen};
-constexpr wchar_t kWhatsNew[] = L"Change keys, Prepare shaders, HDR10, crash help and a welcome for new players. Settings can install launcher updates by itself.";
+constexpr wchar_t kWhatsNew[] = L"STORY and SIXM tabs: each with its own profile, mods and saves. SixM installs from the Store. vodka-rdna for Radeon cards, and a shorter host list.";
 
 struct Fetch {
     Release rel;
@@ -105,6 +109,7 @@ struct Ui {
     int cacheW = 0, cacheH = 0;
     HBRUSH glassBrush = nullptr, menuBrush = nullptr;
     bool hostMissing = false;
+    bool sixmTab = false;  // the Play page is on the SIXM tab (else STORY)
     int checking = 0;                // hosts a Check for updates is still asking GitHub about
     std::string newer[kHostCount];   // per host: the newer release the last check found, empty: none
     std::vector<std::wstring> checkFound;  // what the running check found, for its summary
@@ -379,6 +384,8 @@ std::wstring CurrentGame() {
 int HostIndex(const std::wstring& id) {
     for (int i = 0; i < kHostCount; ++i)
         if (id == kHosts[i].id) return i;
+    for (int i = 0; i < kHostCount; ++i)  // unknown: larp, as before
+        if (!wcscmp(kHosts[i].id, L"larp")) return i;
     return 0;
 }
 std::wstring HostExePath(int h) {
@@ -459,18 +466,13 @@ std::vector<HostBuild> HostBuilds(int h) {
 // so every version kept side by side shows up without picking each one.
 bool NameIsHost(const std::wstring& id, std::wstring n) {
     n = Lower(n);
+    // Other larp builds (Neo, CNF, ...) are not LarpCity's.
     const bool neo = n.find(L"neo") != std::wstring::npos, amd = n.find(L"amd") != std::wstring::npos;
-    const bool cnf = n.find(L"cnf") != std::wstring::npos;
+    const bool cnf = n.find(L"cnf") != std::wstring::npos, rdna = n.find(L"rdna") != std::wstring::npos;
     if (id == L"larp") return n.rfind(L"larp", 0) == 0 && !neo && !amd && !cnf;
-    if (id == L"neo") return neo;
-    if (id == L"vodka") return n.rfind(L"vodka", 0) == 0;
+    if (id == L"vodka") return n.rfind(L"vodka", 0) == 0 && !rdna;
+    if (id == L"vodkardna") return rdna;
     if (id == L"larpamd") return n.find(L"larp-amd") != std::wstring::npos || n.find(L"larpamd") != std::wstring::npos;
-    if (id == L"minixs") return n.find(L"minixs") != std::wstring::npos;
-    if (id == L"bogdy") return n.find(L"victory") != std::wstring::npos || n.find(L"bogdy") != std::wstring::npos;
-    if (id == L"clancy") return n.find(L"clancy") != std::wstring::npos;
-    if (id == L"mothercore") return n.find(L"mothercore") != std::wstring::npos;
-    if (id == L"funk") return n.find(L"funk") != std::wstring::npos;
-    if (id == L"cnf") return cnf;
     return false;
 }
 std::vector<std::wstring> NearbyBuilds(int h) {
@@ -779,6 +781,7 @@ void UiToProfile() {
     g_ui.cur.s.extra = RawText(g_ui.extra);
 }
 void SaveCurrent() {
+    if (g_ui.cur.name.empty()) return;  // the window is still being built: no profile is loaded yet
     UiToProfile();
     SaveProfile(g_ui.cur);
     RefreshPlay();
@@ -989,6 +992,113 @@ void Play() {
     DuplicateHandle(GetCurrentProcess(), g_ui.run.proc, GetCurrentProcess(), &dup, SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, 0);
     RunThread(WaitThread, dup);
     RefreshPlay();
+}
+int StoreIndex(const wchar_t* name) {
+    for (int i = 0; i < static_cast<int>(std::size(kStoreItems)); ++i)
+        if (!wcscmp(kStoreItems[i].name, name)) return i;
+    return -1;
+}
+// A mod file (lower-case leaf) is in the picked host or game (switched on or off).
+bool HasMod(const wchar_t* leaf) {
+    const std::wstring exe = CurrentHostExe();
+    if (exe.empty()) return false;
+    for (const Mod& m : FindMods(g_ui.ins, exe, CurrentGame()))
+        if (Lower(Leaf(m.path)) == leaf) return true;
+    return false;
+}
+// SixM is in the picked host's mods folder (switched on or off).
+bool SixmInstalled() { return HasMod(L"sixm.dll"); }
+// What Chiev roleplay servers on SixM use besides SixM: Modmee (the characters' looks, and the bodies of the
+// others) and the Chiev VI menu (being Lucia or Jason). Plain SixM servers play without them.
+bool RpPartsInstalled() { return HasMod(L"modmee.asi") && HasMod(L"trainer.asi"); }
+void ShowPage(int p);
+std::wstring ModeProfile(bool sixm);
+// The STORY and SIXM tabs: the Play page with that tab's profile. SIXM without SixM in the host offers to get it.
+void PickPlayTab(bool sixm) {
+    if (sixm && !CurrentHostExe().empty() && !SixmInstalled()) {
+        if (MsgBox(g_ui.wnd, F(L"SixM (multiplayer) isn't installed in %1. Download the SixM mod now?", HostLabel(g_ui.host)), MB_YESNO | MB_ICONQUESTION) != IDYES)
+            return;
+        const int i = StoreIndex(L"SixM");
+        if (i < 0 || g_job.item >= 0) { ShowPage(kStore); return; }
+        g_job.exe = CurrentHostExe();
+        g_job.item = i;
+        g_ui.modNotice = F(L"Asking GitHub for %1's latest release ...", kStoreItems[i].name);
+        RunThread(ModRelThread, nullptr);
+        ShowPage(kStore);
+        return;
+    }
+    if (sixm && !CurrentHostExe().empty() && !RpPartsInstalled() && IniGet(L"launcher", L"rp_parts_asked") != L"1") {
+        IniSet(L"launcher", L"rp_parts_asked", L"1");  // asked once: plain SixM servers play without them
+        if (MsgBox(g_ui.wnd, F(L"Roleplay servers on SixM (like Chiev VI City) need Modmee for the characters' looks and the Chiev VI menu for Lucia and Jason. They aren't both in %1. Install Chiev VI with Modmee now?", HostLabel(g_ui.host)), MB_YESNO | MB_ICONQUESTION) == IDYES) {
+            ShowPage(kInstall);
+            return;
+        }
+    }
+    g_ui.sixmTab = sixm;
+    IniSet(L"launcher", L"tab", sixm ? L"sixm" : L"story");
+    if (!g_ui.run.proc) {
+        const std::wstring name = ModeProfile(sixm);
+        if (!name.empty() && Lower(name) != Lower(g_ui.cur.name)) {
+            SaveCurrent();
+            g_ui.cur = LoadProfile(name);
+            IniSet(L"launcher", L"last", g_ui.cur.name);
+            ProfileToUi();
+        }
+    }
+    ShowPage(kPlay);
+}
+// STORY and SIXM: each plays its own profile (its host, version, mods and saves). STORY: [launcher] story_profile,
+// else "Normal". SIXM, for any SixM server: [launcher] sixm_profile, else "SixM", else "Chiev RP" (made before the
+// SIXM tab). When none is there (a new player), one is made from the profile in use: "SixM" with saves of its own
+// (%LOCALAPPDATA%\sixm), so a story save never puts a multiplayer character in a car; or "Normal" on the host's own
+// saves. PlayAs switches SixM on or off in it.
+std::wstring ModeProfile(bool sixm) {
+    const std::wstring set = IniGet(L"launcher", sixm ? L"sixm_profile" : L"story_profile");
+    std::vector<std::wstring> wanted;
+    if (!set.empty()) wanted.push_back(set);
+    if (sixm) wanted.insert(wanted.end(), {L"SixM", L"Chiev RP"});
+    else wanted.push_back(L"Normal");
+    const auto names = ProfileNames();
+    for (const auto& w : wanted)
+        for (const auto& n : names)
+            if (Lower(n) == Lower(w)) return n;
+    Profile p = g_ui.cur;
+    p.name = sixm ? L"SixM" : L"Normal";
+    const std::wstring own = Join(KnownFolder(FOLDERID_LocalAppData), L"sixm");
+    if (sixm) p.saves = own;
+    else if (Lower(p.saves) == Lower(own) || Lower(p.saves) == Lower(Join(KnownFolder(FOLDERID_LocalAppData), L"chiev-rp"))) p.saves.clear();
+    if (!p.saves.empty()) MakeDirs(p.saves);
+    SaveProfile(p);
+    FillProfiles();
+    PlayLog(F(sixm ? L"Made the profile %1 for SixM: its own saves, SixM on." : L"Made the profile %1 for the story: SixM off.", p.name));
+    return p.name;
+}
+void PlayAs(bool sixm) {
+    if (g_ui.run.proc) return;
+    const std::wstring name = ModeProfile(sixm);
+    if (!name.empty() && Lower(name) != Lower(g_ui.cur.name)) {
+        SaveCurrent();
+        g_ui.cur = LoadProfile(name);
+        IniSet(L"launcher", L"last", g_ui.cur.name);
+        ProfileToUi();
+    }
+    // SixM itself: off for the story, on for SixM, whatever the profile's mod list says
+    const std::wstring exe = CurrentHostExe();
+    if (!exe.empty()) {
+        for (const Mod& m : FindMods(g_ui.ins, exe, CurrentGame())) {
+            const std::wstring leaf = Lower(Leaf(m.path));
+            const bool own = leaf == L"sixm.dll" || leaf == L"sixm_host.dll";
+            // what roleplay servers need goes on for SixM (the story keeps the profile's choice)
+            const bool rp = leaf == L"modmee.asi" || leaf == L"xinput1_4.dll" || leaf == L"trainer.asi" || leaf == L"shvi_core.dll";
+            if (!own && !(rp && sixm)) continue;
+            const std::wstring l = Lower(m.path);
+            const bool was = IsOff(g_ui.cur, m.path);
+            g_ui.cur.off.erase(std::remove(g_ui.cur.off.begin(), g_ui.cur.off.end(), l), g_ui.cur.off.end());
+            if (!sixm) g_ui.cur.off.push_back(l);
+            if (was == sixm) SaveProfile(g_ui.cur);
+        }
+    }
+    Play();
 }
 // After a crash: what the exit code and the host's last lines mean, in plain words, and what to try.
 struct CrashHint {
@@ -1689,7 +1799,7 @@ void Paint(HDC screen) {
             // the start panel: one glass pane behind the title, choices and buttons
             Glass(g, Sf(222), Sf(248), Sf(718), Sf(358), Sf(18), 110, kBlack);
             const float x = Sf(244);
-            Say(g, dc, g_ui.tiny, T(L"STORY MODE") + std::wstring(L"  \x00B7  CHIEV VI " CHIEV_VERSION_W), x, Sf(264), kOrange);
+            Say(g, dc, g_ui.tiny, (g_ui.sixmTab ? std::wstring(T(L"SIXM \x00B7 MULTIPLAYER")) : std::wstring(T(L"STORY MODE"))) + std::wstring(L"  \x00B7  CHIEV VI " CHIEV_VERSION_W), x, Sf(264), kOrange);
             Say(g, dc, g_ui.huge, L"Grand Theft Auto VI", x - Sf(3), Sf(280), kText);
             Say(g, dc, g_ui.tiny, T(L"PLAY TIME"), x, Sf(338), kDim);
             const int mins = _wtoi(IniGet(L"stats", L"minutes", L"0").c_str());
@@ -1726,7 +1836,8 @@ void Paint(HDC screen) {
                  F(L"%1 profile, %2 MB textures, %3.", g_ui.cur.s.console == L"series-s" ? L"Series S" : L"Series X", std::to_wstring(g_ui.cur.s.budget),
                    T(g_ui.cur.s.display)));
         } else {
-            if (g_ui.page != kInstall) Say(g, dc, g_ui.title, T(kPageTitle[g_ui.page]), Sf(236), Sf(60), kText);
+            if (g_ui.page != kInstall)
+                Say(g, dc, g_ui.title, g_ui.page == kPlay ? T(g_ui.sixmTab ? L"SIXM" : L"STORY") : T(kPageTitle[g_ui.page]), Sf(236), Sf(60), kText);
             if (g_ui.page == kMods) PaintMods(g, dc);
             else if (g_ui.page == kStore) PaintStore(g, dc);
             else if (g_ui.page == kSaves) PaintSaves(g, dc);
@@ -1970,7 +2081,10 @@ void DrawButton(const DRAWITEMSTRUCT* d) {
             font = g_ui.font;
             color = kText;
         } else if (nav) {
-            const bool sel = id == IDC_LOGBAR ? g_ui.page == kLog : g_ui.page == id - IDC_NAV;
+            const int n = id - IDC_NAV;
+            const bool sel = id == IDC_LOGBAR ? g_ui.page == kLog
+                           : n <= 1           ? g_ui.page == kPlay && g_ui.sixmTab == (n == 1)
+                                              : g_ui.page == kNavPage[n];
             font = g_ui.nav;
             color = sel ? kText : kDim;
             if (sel) {
@@ -2006,6 +2120,13 @@ void DrawButton(const DRAWITEMSTRUCT* d) {
             align = DT_LEFT;
             font = sel ? g_ui.bold : g_ui.font;
             color = sel ? kText : set ? RGB(0xC8, 0xC4, 0xD8) : kDim;
+        } else if (id == IDC_PLAY && g_ui.sixmTab) {  // on the SIXM tab: Chiev's pink to orange
+            Gdiplus::GraphicsPath p;
+            Rounded(p, x + 1, y + 1, w - 2, h - 2, Sf(10));
+            Gdiplus::LinearGradientBrush f(Gdiplus::RectF(x, y, w + 1, h), Gc(kPink, dis ? 90 : down ? 200 : 255), Gc(kOrange, dis ? 90 : down ? 200 : 255),
+                                           Gdiplus::LinearGradientModeHorizontal);
+            g.FillPath(&f, &p);
+            font = g_ui.big;
         } else if (id == IDC_PLAY || id == IDC_DOWNLOAD) {
             Gdiplus::GraphicsPath p;
             Rounded(p, x + 1, y + 1, w - 2, h - 2, Sf(10));
@@ -2054,7 +2175,7 @@ void LayoutNav() {
     int w[kNavCount], x = g_ui.S(kW - 24);
     for (int i = 0; i < kNavCount; ++i) {
         SIZE sz{};
-        const wchar_t* t = T(kPageTitle[i]);
+        const wchar_t* t = T(kNavTitle[i]);
         GetTextExtentPoint32W(dc, t, lstrlenW(t), &sz);
         w[i] = std::max<int>(sz.cx + g_ui.S(28), g_ui.S(56));
         x -= w[i];
@@ -2088,11 +2209,11 @@ void BuildPages() {
     // Top navigation and the sidebar's hosts: always there.
     g_page = -1;
     g_dx = g_dy = 0;
-    const int navW[kNavCount] = {62, 88, 70, 92, 64, 80};
+    const int navW[kNavCount] = {64, 56, 88, 70, 92, 64, 80};
     int x = kW - 24;
     for (int i = kNavCount - 1; i >= 0; --i) x -= navW[i];
     for (int i = 0; i < kNavCount; ++i) {
-        Make(L"BUTTON", kPageTitle[i], BS_PUSHBUTTON | WS_TABSTOP, x, 8, navW[i], 36, IDC_NAV + i);
+        Make(L"BUTTON", kNavTitle[i], BS_PUSHBUTTON | WS_TABSTOP, x, 8, navW[i], 36, IDC_NAV + i);
         x += navW[i];
     }
     for (int i = 0; i < kHostCount; ++i) Make(L"BUTTON", kHosts[i].label, BS_PUSHBUTTON | WS_TABSTOP, 8, 106 + i * 42, 184, 38, IDC_HOSTBTN + i);
@@ -2770,6 +2891,7 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_ui.cur = LoadProfile(last);
         FillProfiles();
         ProfileToUi();
+        g_ui.sixmTab = IniGet(L"launcher", L"tab") == L"sixm";  // the tab used last time
         const std::wstring game = CurrentGame();
         const bool installed = IsGameDir(game) && (IsFile(Join(game, L"shvi\\plugins\\trainer.asi")) || IsFile(Join(game, L"shvi\\plugins\\trainer.asi.off")));
         if (!g_ui.updated) ShowPage(installed ? kPlay : kInstall);
@@ -2824,7 +2946,9 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (id >= IDC_SEL && id < IDC_SEL + kPickers) {
             OpenPicker(id - IDC_SEL);
         } else if (id >= IDC_NAV && id < IDC_NAV + kNavCount) {
-            ShowPage(id - IDC_NAV);
+            const int n = id - IDC_NAV;
+            if (n <= 1) PickPlayTab(n == 1);
+            else ShowPage(kNavPage[n]);
         } else if (id == IDC_LOGBAR) {
             ShowPage(kLog);
         } else if (id >= IDC_HOSTBTN && id < IDC_HOSTBTN + kHostCount) {
@@ -2833,7 +2957,7 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             SaveProfile(g_ui.cur);
             ProfileToUi();
         } else if (id == IDC_PLAY) {
-            Play();
+            PlayAs(g_ui.sixmTab);
         } else if (id == IDC_HAVEIT) {
             ShowPage(kSettings);
             SetFocus(g_ui.hostExe);

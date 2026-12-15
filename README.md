@@ -8,7 +8,8 @@ A free, open-source launcher for GTA VI PC builds (larp and the builds based on 
 
 ## What it does
 
-- **Hosts:** larp, LarpCity Neo, VODKA, larp-amd, MiniXS and VIctory-bogdy in one sidebar. A host that isn't on your PC gets a **Download** button: the launcher takes the latest release from that host's own GitHub, picks the build for your graphics card (NVIDIA or AMD), checks it against the SHA-256 GitHub publishes, and unpacks it.
+- **Hosts:** VODKA, vodka-rdna (Radeon), larp-amd and larp (LarpCity) in one sidebar. Any other larp-based build can be picked by hand under **Another larp-based host**. A host that isn't on your PC gets a **Download** button: the launcher takes the latest release from that host's own GitHub, picks the build for your graphics card (NVIDIA or AMD), checks it against the SHA-256 GitHub publishes, and unpacks it.
+- **STORY and SIXM tabs:** STORY plays your story profile with SixM off; SIXM plays a multiplayer profile with SixM on and saves of its own. If SixM isn't in the host yet, the tab offers to get it.
 - **Play:** profiles with resolution, display mode, upscaler, texture budget (a safe value for your card's memory) and console options.
 - **Version:** every build of a host on your PC (all your larp folders side by side, downloaded ones too), newest first: pick the one PLAY starts. **Check for updates** asks each host's GitHub, only when you press it (or at start, if you switch that on in Settings); a new version gets a dot in the sidebar and a **Get** item.
 - **Save:** pick which save folder the builds play with (LarpCity, LarpCity Neo, Darner...), so one save works on larp, VODKA and the rest. Nothing is copied.
